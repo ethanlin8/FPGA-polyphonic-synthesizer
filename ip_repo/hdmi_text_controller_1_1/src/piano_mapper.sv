@@ -9,11 +9,19 @@ module piano_mapper (
     input  logic [7:0]  scope_previous_sample,
     input  logic        scope_valid,
     input  logic [1:0]  wave_sel,
+    input  logic [47:0] spec_band,
+    input  logic [1:0]  waterfall_data,
+    input  logic [1:0]  waterfall_white_data,
+    input  logic        waterfall_valid,
+    input  logic [1:0]  waterfall_wave,
+    input  logic [6:0]  waterfall_wr_row,
     input logic        sustain_pedal,
     input logic        echo_en,
     input  logic [7:0]  voice_gate,
     input  logic [31:0] adsr_config,
     input  logic [4:0]  firmware_status,
+    output logic [13:0] waterfall_fetch_addr,
+    output logic [13:0] waterfall_white_fetch_addr,
     output logic [3:0] Red,
     output logic [3:0] Green,
     output logic [3:0] Blue
@@ -40,6 +48,26 @@ module piano_mapper (
     logic trace_pixel;
     logic [7:0] sample_value;
     logic [7:0] previous_sample_value;
+    logic [9:0] waterfall_next_x;
+    logic [9:0] waterfall_next_y;
+    logic [8:0] waterfall_fetch_offset;
+    logic [6:0] waterfall_fetch_row;
+    logic waterfall_next_in;
+    logic [6:0] waterfall_next_key;
+    logic [6:0] waterfall_next_white_key;
+    logic [9:0] waterfall_x_q;
+    logic [9:0] waterfall_y_q;
+    logic waterfall_in_q;
+    logic [6:0] waterfall_key_q;
+    logic [6:0] waterfall_white_key_q;
+    logic [2:0] spectrum_index;
+    logic [5:0] spectrum_level;
+    logic [5:0] spectrum_peak;
+    logic [5:0] spectrum_segment;
+    logic [9:0] spectrum_bar_top;
+    logic [9:0] spectrum_peak_top;
+    logic [5:0] peak_hold [0:7];
+    logic [3:0] peak_decay_count [0:7];
 
     function automatic logic [2:0] white_interval(input logic [3:0] note_index);
         case (note_index)
@@ -88,6 +116,79 @@ module piano_mapper (
             6'd49: black_after_white = 7'd106;
             default: black_after_white = 7'd0;
         endcase
+    endfunction
+
+    function automatic logic [6:0] white_note_number(input logic [5:0] index);
+        logic [6:0] semitone;
+        begin
+            case (index % 7)
+                0: semitone = 0;
+                1: semitone = 2;
+                2: semitone = 3;
+                3: semitone = 5;
+                4: semitone = 7;
+                5: semitone = 8;
+                default: semitone = 10;
+            endcase
+            white_note_number = 7'd21 + ((index / 7) * 7'd12) + semitone;
+        end
+    endfunction
+
+    function automatic logic [6:0] key_at_x(input logic [9:0] x);
+        logic [9:0] offset;
+        logic [5:0] white_key;
+        logic [3:0] key_x;
+        logic [6:0] note;
+        begin
+            key_at_x = 7'd127;
+            if ((x >= 10'd8) && (x < 10'd632)) begin
+                offset = x - 10'd8;
+                white_key = offset / 12;
+                key_x = offset % 12;
+                note = white_note_number(white_key);
+                if ((key_x >= 4'd8) &&
+                    (black_after_white(white_key) != 0))
+                    note = black_after_white(white_key);
+                else if ((key_x <= 4'd2) && (white_key != 0) &&
+                         (black_after_white(white_key - 1'b1) != 0))
+                    note = black_after_white(white_key - 1'b1);
+                key_at_x = note - 7'd21;
+            end
+        end
+    endfunction
+
+    function automatic logic [6:0] white_key_at_x(input logic [9:0] x);
+        logic [9:0] offset;
+        logic [5:0] white_key;
+        begin
+            white_key_at_x = 7'd127;
+            if ((x >= 10'd8) && (x < 10'd632)) begin
+                offset = x - 10'd8;
+                white_key = offset / 12;
+                white_key_at_x = white_note_number(white_key) - 7'd21;
+            end
+        end
+    endfunction
+
+    function automatic logic [11:0] waterfall_tint(
+        input logic [1:0] code,
+        input logic [1:0] wave
+    );
+        begin
+            waterfall_tint = 12'h000;
+            case (code)
+                2'b01: waterfall_tint = 12'hFC0;
+                2'b10: waterfall_tint = 12'h4FF;
+                2'b11: begin
+                    if (wave == 2'd2) begin
+                        waterfall_tint = 12'h4F8;
+                    end else begin
+                        waterfall_tint = 12'hF4A;
+                    end
+                end
+                default: waterfall_tint = 12'h000;
+            endcase
+        end
     endfunction
 
     function automatic logic [2:0] font_row(
@@ -148,10 +249,87 @@ module piano_mapper (
         logic signed [11:0] scaled;
         begin
             delta = $signed({1'b0, sample}) - 9'sd128;
-            scaled = (delta * 12'sd5) >>> 3;
-            sample_to_y = 10'sd160 - scaled;
+            scaled = (delta * 12'sd9) >>> 4;
+            sample_to_y = 10'sd148 - scaled;
         end
     endfunction
+
+    always_comb begin
+        if (DrawX == 10'd799) begin
+            waterfall_next_x = 0;
+            waterfall_next_y = (DrawY == 10'd524) ? 10'd0 :
+                               DrawY + 1'b1;
+        end else begin
+            waterfall_next_x = DrawX + 1'b1;
+            waterfall_next_y = DrawY;
+        end
+
+        waterfall_fetch_offset = 0;
+        waterfall_fetch_row = waterfall_wr_row;
+        waterfall_fetch_addr = 0;
+        waterfall_white_fetch_addr = 0;
+        waterfall_next_in = 1'b0;
+        waterfall_next_key = 7'd127;
+        waterfall_next_white_key = 7'd127;
+        if ((waterfall_next_x >= 10'd8) &&
+            (waterfall_next_x < 10'd632) &&
+            (waterfall_next_y >= 10'd232) &&
+            (waterfall_next_y <= 10'd359)) begin
+            waterfall_next_in = 1'b1;
+            waterfall_fetch_offset =
+                9'd359 - {1'b0, waterfall_next_y};
+            waterfall_fetch_row =
+                waterfall_wr_row - waterfall_fetch_offset[6:0];
+            waterfall_next_key = key_at_x(waterfall_next_x);
+            waterfall_next_white_key = white_key_at_x(waterfall_next_x);
+            waterfall_fetch_addr = {
+                waterfall_fetch_row,
+                waterfall_next_key
+            };
+            waterfall_white_fetch_addr = {
+                waterfall_fetch_row,
+                waterfall_next_white_key
+            };
+        end
+    end
+
+    always_ff @(posedge Clk) begin
+        if (Reset) begin
+            waterfall_x_q <= 0;
+            waterfall_y_q <= 0;
+            waterfall_in_q <= 1'b0;
+            waterfall_key_q <= 7'd127;
+            waterfall_white_key_q <= 7'd127;
+        end else begin
+            waterfall_x_q <= waterfall_next_x;
+            waterfall_y_q <= waterfall_next_y;
+            waterfall_in_q <= waterfall_next_in;
+            waterfall_key_q <= waterfall_next_key;
+            waterfall_white_key_q <= waterfall_next_white_key;
+        end
+    end
+
+    always_ff @(posedge Clk) begin
+        if (Reset) begin
+            for (int band = 0; band < 8; band++) begin
+                peak_hold[band] <= 0;
+                peak_decay_count[band] <= 4'd15;
+            end
+        end else if ((DrawX == 10'd0) && (DrawY == 10'd480)) begin
+            for (int band = 0; band < 8; band++) begin
+                if (spec_band[band*6 +: 6] >= peak_hold[band]) begin
+                    peak_hold[band] <= spec_band[band*6 +: 6];
+                    peak_decay_count[band] <= 4'd15;
+                end else if (peak_decay_count[band] == 0) begin
+                    if (peak_hold[band] != 0)
+                        peak_hold[band] <= peak_hold[band] - 1'b1;
+                    peak_decay_count[band] <= 4'd15;
+                end else begin
+                    peak_decay_count[band] <= peak_decay_count[band] - 1'b1;
+                end
+            end
+        end
+    end
 
     always_ff @(posedge Clk) begin
         if (Reset) begin
@@ -164,7 +342,7 @@ module piano_mapper (
             local_x <= 4'd0;
             octave_note_index <= 4'd9;
             white_midi_counter <= 7'd21;
-        end else if ((DrawX >= 10'd8) && (DrawX < 10'd631)) begin
+        end else if ((DrawX >= 10'd8) && (DrawX < 10'd632)) begin
             if (local_x == 4'd11) begin
                 local_x <= 4'd0;
                 if (white_idx < 6'd51) begin
@@ -206,6 +384,20 @@ module piano_mapper (
         text_column = 2'd0;
         text_row = 3'd0;
         text_character = 8'd0;
+        spectrum_index = 0;
+        for (int band = 0; band < 8; band++) begin
+            if ((DrawX >= (10'd424 + band*24)) &&
+                (DrawX < (10'd448 + band*24)))
+                spectrum_index = band[2:0];
+        end
+        spectrum_level = spec_band[spectrum_index*6 +: 6];
+        spectrum_peak = peak_hold[spectrum_index];
+        spectrum_segment = (DrawY < 10'd215) ?
+                           ((10'd215 - DrawY) >> 1) : 6'd0;
+        spectrum_bar_top = 10'd215 -
+                           ({4'b0, spectrum_level} << 1);
+        spectrum_peak_top = 10'd215 -
+                            ({4'b0, spectrum_peak} << 1);
 
         if (DrawY < 10'd64) begin
             if ((DrawY >= 10'd12) && (DrawY < 10'd18) &&
@@ -330,7 +522,8 @@ module piano_mapper (
                             font_pixel("A", DrawY - 10'd22, DrawX-10'd250))
                             {Red, Green, Blue} = 12'hCDE;
                         if (DrawX >= 10'd264 && DrawX < 10'd324 &&
-                            (DrawX-10'd264) < ((adsr_config[7:0] * 8'd60) >> 8))
+                            (DrawX-10'd264) <
+                            (({8'd0, adsr_config[7:0]} * 16'd60) >> 8))
                             {Red, Green, Blue} = 12'h4A8;
                     end
                     29,30,31,32,33: begin
@@ -338,7 +531,8 @@ module piano_mapper (
                             font_pixel("D", DrawY - 10'd29, DrawX-10'd250))
                             {Red, Green, Blue} = 12'hCDE;
                         if (DrawX >= 10'd264 && DrawX < 10'd324 &&
-                            (DrawX-10'd264) < ((adsr_config[15:8] * 8'd60) >> 8))
+                            (DrawX-10'd264) <
+                            (({8'd0, adsr_config[15:8]} * 16'd60) >> 8))
                             {Red, Green, Blue} = 12'h4A8;
                     end
                     36,37,38,39,40: begin
@@ -346,7 +540,8 @@ module piano_mapper (
                             font_pixel("S", DrawY - 10'd36, DrawX-10'd250))
                             {Red, Green, Blue} = 12'hCDE;
                         if (DrawX >= 10'd264 && DrawX < 10'd324 &&
-                            (DrawX-10'd264) < ((adsr_config[23:16] * 8'd60) >> 8))
+                            (DrawX-10'd264) <
+                            (({8'd0, adsr_config[23:16]} * 16'd60) >> 8))
                             {Red, Green, Blue} = 12'h4A8;
                     end
                     43,44,45,46,47: begin
@@ -354,25 +549,69 @@ module piano_mapper (
                             font_pixel("R", DrawY - 10'd43, DrawX-10'd250))
                             {Red, Green, Blue} = 12'hCDE;
                         if (DrawX >= 10'd264 && DrawX < 10'd324 &&
-                            (DrawX-10'd264) < ((adsr_config[31:24] * 8'd60) >> 8))
+                            (DrawX-10'd264) <
+                            (({8'd0, adsr_config[31:24]} * 16'd60) >> 8))
                             {Red, Green, Blue} = 12'h4A8;
                     end
                     default: begin
                     end
                 endcase
             end
-        end else if ((DrawX >= 10'd64) && (DrawX <= 10'd575) &&
-                     (DrawY >= 10'd72) && (DrawY <= 10'd247)) begin
+        end else if ((DrawX >= 10'd24) && (DrawX <= 10'd407) &&
+                     (DrawY >= 10'd72) && (DrawY <= 10'd223)) begin
             {Red, Green, Blue} = 12'h041;
-            if ((DrawY == 10'd160) ||
-                (DrawX == 10'd64) || (DrawX == 10'd575) ||
-                (DrawY == 10'd72) || (DrawY == 10'd247))
+            if ((DrawY == 10'd148) ||
+                (DrawX == 10'd24) || (DrawX == 10'd407) ||
+                (DrawY == 10'd72) || (DrawY == 10'd223))
                 {Red, Green, Blue} = 12'h174;
             if ((DrawY >= trace_top) && (DrawY <= trace_bottom))
                 trace_pixel = 1'b1;
             if (trace_pixel)
                 {Red, Green, Blue} = 12'h5FC;
-        end else if ((DrawY >= 10'd268) && (DrawY < 10'd460) &&
+        end else if ((DrawX >= 10'd424) && (DrawX <= 10'd615) &&
+                     (DrawY >= 10'd72) && (DrawY <= 10'd223)) begin
+            {Red, Green, Blue} = 12'h031;
+            if ((DrawX == 10'd424) || (DrawX == 10'd615) ||
+                (DrawY == 10'd72) || (DrawY == 10'd223) ||
+                (DrawY == 10'd215))
+                {Red, Green, Blue} = 12'h174;
+            else if ((DrawX >= (10'd428 + spectrum_index*24)) &&
+                     (DrawX < (10'd444 + spectrum_index*24)) &&
+                     (spectrum_level != 0) &&
+                     (spectrum_peak != 0) &&
+                     (DrawY >= spectrum_peak_top) &&
+                     (DrawY < (spectrum_peak_top + 10'd2)))
+                {Red, Green, Blue} = 12'hFF8;
+            else if ((DrawX >= (10'd428 + spectrum_index*24)) &&
+                     (DrawX < (10'd444 + spectrum_index*24)) &&
+                     (spectrum_level != 0) &&
+                     (DrawY >= spectrum_bar_top) &&
+                     (DrawY < 10'd215)) begin
+                if (DrawY[2:0] == 3'd7)
+                    {Red, Green, Blue} = 12'h031;
+                else if (spectrum_segment >= 6'd48)
+                    {Red, Green, Blue} = 12'hFC0;
+                else if (spectrum_segment >= 6'd24)
+                    {Red, Green, Blue} = 12'h4F8;
+                else
+                    {Red, Green, Blue} = 12'h2CF;
+            end
+        end else if (waterfall_in_q &&
+                     (waterfall_x_q >= 10'd8) &&
+                     (waterfall_x_q < 10'd632) &&
+                     (waterfall_y_q >= 10'd232) &&
+                     (waterfall_y_q <= 10'd359)) begin
+            {Red, Green, Blue} = 12'h010;
+            if (waterfall_valid &&
+                (waterfall_key_q != waterfall_white_key_q) &&
+                (waterfall_data != 2'b00))
+                {Red, Green, Blue} =
+                    waterfall_tint(waterfall_data, waterfall_wave);
+            else if (waterfall_valid &&
+                     (waterfall_white_data != 2'b00))
+                {Red, Green, Blue} =
+                    waterfall_tint(waterfall_white_data, waterfall_wave);
+        end else if ((DrawY >= 10'd364) && (DrawY < 10'd460) &&
                      (DrawX >= 10'd8) && (DrawX < 10'd632)) begin
             if ((DrawX >= 10'd8) && (DrawX < 10'd632)) begin
                 if ((local_x >= 4'd8) && (current_black_note != 0)) begin
@@ -384,7 +623,7 @@ module piano_mapper (
                     black_note = previous_black_note;
                 end
 
-                if ((DrawY < 10'd386) && black_hit) begin
+                if ((DrawY < 10'd422) && black_hit) begin
                     if (active_keys[black_note - 7'd21])
                         {Red, Green, Blue} = 12'hF80;
                     else

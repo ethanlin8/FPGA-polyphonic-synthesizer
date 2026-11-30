@@ -18,11 +18,20 @@ The current implementation is an eight-voice hardware MIDI synthesizer with an 8
 - The eight-voice mixer applies quarter-scale gain plus additional attenuation for dense chords; the sigma-delta input is bounded to 75% of full scale.
 - MIDI CC 64 sustain pedal with 3x natural damper bleed, silent-voice reclamation, a 1.1-second maximum hold, and damper-aware voice stealing; 4096-sample 16-bit echo buffer (about 335 ms at its decimated rate; two BRAM36 tiles).
 - HDMI highlighting derived directly from the eight active hardware voice gates.
+- A rising 128-frame note-history waterfall aligned to the 88-key keyboard, plus an eight-band shift-add audio spectrum analyzer beside the live oscilloscope.
 - USB boot-keyboard support with six simultaneous HID key slots.
 - HDMI oscilloscope trace, waveform and polyphony indicators, ADSR bars, and firmware octave/looper status HUD.
 - USB piano controls, octave shifting from C2 to C7, waveform controls, live looper, and UART MIDI input.
 - A PC-side Python MIDI bridge for USB MIDI controllers and MIDI files.
 - Mono synth audio is duplicated to `audio_l` and `audio_r` on `B13`/`B14`.
+
+### HDMI Visualizer Layout
+
+- HUD remains at y=0..63.
+- The oscilloscope occupies x=24..407, y=72..223; the eight-band spectrum analyzer is beside it at x=424..615, y=72..223.
+- The 128-row note-history waterfall fills x=8..631, y=232..359 and scrolls upward by one row per frame. Active ribbons keep a constant preset color, inactive lanes use a solid dark background, and white-key trails continue beneath inactive black-key positions.
+- The spectrum analyzer uses segmented cyan bars and suppresses peak caps when the live band level is zero.
+- The A0-C8 keyboard is at x=8..631, y=364..459, with black keys ending at y=421.
 
 ### USB Keyboard Controls
 
@@ -48,16 +57,16 @@ The USB keyboard starts at octave C4 (`MIDI 60`). HID `ErrorRollOver`/`POSTFail`
 | `0x04` | `slv_reg1` | Software active-key mask bits `63..32` |
 | `0x28` | `slv_reg10` | Waveform `[9:8]`, software override `[10]`, echo enable `[11]` |
 | `0x2C` | `slv_reg11` | Packed MIDI packet `{status, data1, data2}` |
-| `0x30` | `slv_reg12` | ADSR `{release_10ms, sustain, decay_10ms, attack_ms}` |
+| `0x30` | `slv_reg12` | ADSR `[31:24]=release/10 ms`, `[23:16]=sustain`, `[15:8]=decay/10 ms`, `[7:0]=attack/ms`; Piano preset is `0x23006E0B` |
 | `0x34` | `slv_reg13` | Firmware HUD state: mode `[4:3]`, octave index `[2:0]` |
 
 The hardware engine combines its own gated voice mask with the software mask for the HDMI piano display.
 
 ### Validation Status
 
-- Fresh Vivado 2022.2 standalone OOC synthesis reports setup WNS **+0.219 ns** with a 10 ns `axi_aclk` constraint. Vivado notes that `HD.CLK_SRC` is unset, so OOC clock insertion delay/skew is not estimated. The last full-system routed result, before these sustain-timeout changes, reported setup WNS **+0.131 ns** and hold WHS **+0.025 ns**. The `4096 x 16` echo buffer maps to two RAMB36 blocks.
-- The integrated testbench compiles and elaborates with Piano harmonic-thinning, 3x damper-bleed, foreground-melody, and 1,100-tick timeout checks. The full XSim run did not complete locally and was stopped after an extended run; these runtime checks remain unverified.
-- The MicroBlaze `synth_app.elf` was rebuilt from the current firmware sources (292,068 bytes) using the generated MicroBlaze compile/link flags.
+- Fresh Vivado 2022.2 standalone OOC synthesis reports setup WNS **+0.219 ns** with a 10 ns `axi_aclk` constraint; the derived 25 MHz clock reports **+25.434 ns**. Vivado notes that `HD.CLK_SRC` is unset, so OOC clock insertion delay/skew is not estimated. The current full-system routed result reports setup WNS **+0.565682 ns** and hold WHS **+0.054583 ns**.
+- The standalone RTL regression passes the held-key Piano envelope decay-to-silence check, ADSR HUD bars, constant-color waterfall at both vertical edges, white-key continuity beneath inactive sharps, active-sharp overlay, and silent spectrum-cap checks. The integrated testbench compiles and elaborates, but its full XSim run remains too slow to complete locally.
+- A clean MicroBlaze `synth_app.elf` build from current firmware sources succeeds using the generated MicroBlaze compile/link flags.
 - Standalone XSim smoke tests previously passed MIDI A0/C8 mapping, out-of-range octave folding, key highlighting, and scope-trace rendering. Board-level audio and display behavior still requires hardware testing.
 
 ### MIDI UART Bridge

@@ -8,7 +8,22 @@ if {[llength $xpr_list] == 0} {
 set xpr_file [lindex $xpr_list 0]
 open_project $xpr_file
 
-# 2. Refresh custom IP repo and upgrade any locked/out-of-date IPs
+# 2. Refresh packaged source checksums when RTL has changed.
+set controller_component [file normalize "./ip_repo/hdmi_text_controller_1_1/component.xml"]
+set latest_controller_source 0
+foreach controller_source [glob -nocomplain [file join [file dirname $controller_component] src *.sv]] {
+    set source_mtime [file mtime $controller_source]
+    if {$source_mtime > $latest_controller_source} {
+        set latest_controller_source $source_mtime
+    }
+}
+if {$latest_controller_source > [file mtime $controller_component]} {
+    set controller_core [ipx::open_core $controller_component]
+    ipx::update_checksums $controller_core
+    ipx::save_core $controller_core
+}
+
+# Refresh custom IP repo and upgrade any locked/out-of-date IPs.
 update_ip_catalog -rebuild -quiet
 set locked_ips [get_ips -quiet -filter {IS_LOCKED == 1}]
 if {[llength $locked_ips] > 0} {
@@ -16,9 +31,10 @@ if {[llength $locked_ips] > 0} {
     upgrade_ip -quiet $locked_ips
 }
 
-# 3. Ensure Block Design output products exist (skips instantly if already up-to-date)
+# 3. Regenerate the Block Design and nested IP output products from current sources.
 set bd_files [get_files -quiet *.bd]
 if {[llength $bd_files] > 0} {
+    reset_target all $bd_files
     generate_target all $bd_files
     export_ip_user_files -of_objects $bd_files -no_script -sync -force -quiet
 }

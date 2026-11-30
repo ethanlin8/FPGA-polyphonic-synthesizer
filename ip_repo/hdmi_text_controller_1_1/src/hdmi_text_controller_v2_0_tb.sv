@@ -58,8 +58,11 @@ module hdmi_text_controller_tb();
     localparam BMP_WIDTH  = 800;
     localparam BMP_HEIGHT = 525;
     logic [23:0] bitmap [BMP_WIDTH][BMP_HEIGHT];
+    logic capture_bitmap;
 
     integer i, j, reg_idx;
+
+    initial capture_bitmap = $test$plusargs("capture_bitmap");
 
 	//Instantiation of DUT (HDMI TEXT_CONTROLLER) IP
 	hdmi_text_controller_v2_0 # (
@@ -161,13 +164,16 @@ module hdmi_text_controller_tb();
     // Always procedure to log RGB values into array to generate image
     always @(posedge pixel_clk)
         if (!arstn) begin
-            for (j = 0; j < BMP_HEIGHT; j++)
-                for (i = 0; i < BMP_WIDTH; i++)
-                    bitmap[i][j] <= 24'h0F0F0F;
+            if (capture_bitmap) begin
+                for (j = 0; j < BMP_HEIGHT; j++)
+                    for (i = 0; i < BMP_WIDTH; i++)
+                        bitmap[i][j] <= 24'h0F0F0F;
+            end
         end
-        else
+        else if (capture_bitmap) begin
             if (pixel_vde)
                 bitmap[drawX][drawY] <= {pixel_rgb[2], 4'h0, pixel_rgb[1], 4'h0, pixel_rgb[0], 4'h00};
+        end
 
     // AXI write task
     task axi_write (input logic [31:0] addr, input logic [31:0] data);
@@ -412,12 +418,241 @@ module hdmi_text_controller_tb();
         end
     endtask
 
+    task check_waterfall_history;
+        logic [6:0] row;
+        begin
+            row = 7'd5;
+            @(negedge pixel_clk);
+            force hdmi_text_controller_v1_0_inst.waterfall_wr_row = row;
+            force hdmi_text_controller_v1_0_inst.hw_active_keys_sync2 =
+                88'h1 << 39;
+            force hdmi_text_controller_v1_0_inst.wave_sel_sync2 = 2'd3;
+            force hdmi_text_controller_v1_0_inst.drawX = 10'd0;
+            force hdmi_text_controller_v1_0_inst.drawY = 10'd480;
+            @(posedge pixel_clk);
+            #1;
+            force hdmi_text_controller_v1_0_inst.drawX = 10'd1;
+            repeat (88) @(posedge pixel_clk);
+            #1;
+            if (!hdmi_text_controller_v1_0_inst.waterfall_row_valid[row] ||
+                hdmi_text_controller_v1_0_inst.waterfall_ram[
+                    {row, 7'd39}] !== 2'b01)
+                $fatal(1, "Waterfall sweep did not store the Piano key");
+
+            force hdmi_text_controller_v1_0_inst.waterfall_wr_row = 7'd6;
+            force hdmi_text_controller_v1_0_inst.hw_active_keys_sync2 = 88'd0;
+            force hdmi_text_controller_v1_0_inst.wave_sel_sync2 = 2'd0;
+            force hdmi_text_controller_v1_0_inst.drawX = 10'd0;
+            force hdmi_text_controller_v1_0_inst.drawY = 10'd480;
+            @(posedge pixel_clk);
+            #1;
+            force hdmi_text_controller_v1_0_inst.drawX = 10'd1;
+            repeat (88) @(posedge pixel_clk);
+            #1;
+            if (!hdmi_text_controller_v1_0_inst.waterfall_row_valid[7'd6] ||
+                hdmi_text_controller_v1_0_inst.waterfall_ram[
+                    {7'd6, 7'd39}] !== 2'b00)
+                $fatal(1, "Waterfall sweep did not store the released key");
+
+            force hdmi_text_controller_v1_0_inst.drawX = 10'd287;
+            force hdmi_text_controller_v1_0_inst.drawY = 10'd358;
+            #1;
+            if (hdmi_text_controller_v1_0_inst.waterfall_fetch_addr !==
+                {7'd5, 7'd39})
+                $fatal(1, "Waterfall age-one scanout did not address the prior row");
+            @(posedge pixel_clk);
+            #1;
+            force hdmi_text_controller_v1_0_inst.drawX = 10'd288;
+            #1;
+            if (!hdmi_text_controller_v1_0_inst.waterfall_read_valid ||
+                hdmi_text_controller_v1_0_inst.waterfall_read_data !== 2'b01 ||
+                hdmi_text_controller_v1_0_inst.waterfall_read_wave !== 2'd3 ||
+                {hdmi_text_controller_v1_0_inst.red,
+                 hdmi_text_controller_v1_0_inst.green,
+                 hdmi_text_controller_v1_0_inst.blue} !== 12'hFC0)
+                $fatal(1, "Waterfall scanout did not render the aligned prior note");
+
+            hdmi_text_controller_v1_0_inst.waterfall_ram[
+                {7'd7, 7'd39}] = 2'b01;
+            hdmi_text_controller_v1_0_inst.waterfall_row_valid[7'd7] = 1'b1;
+            hdmi_text_controller_v1_0_inst.waterfall_row_wave[7'd7] = 2'd3;
+            force hdmi_text_controller_v1_0_inst.drawX = 10'd287;
+            force hdmi_text_controller_v1_0_inst.drawY = 10'd232;
+            @(posedge pixel_clk);
+            #1;
+            if ({hdmi_text_controller_v1_0_inst.red,
+                 hdmi_text_controller_v1_0_inst.green,
+                 hdmi_text_controller_v1_0_inst.blue} !== 12'hFC0)
+                $fatal(1, "Piano ribbon changed color at the top of the waterfall");
+
+            force hdmi_text_controller_v1_0_inst.drawX = 10'd291;
+            force hdmi_text_controller_v1_0_inst.drawY = 10'd358;
+            @(posedge pixel_clk);
+            #1;
+            if (hdmi_text_controller_v1_0_inst.waterfall_read_data !== 2'b00 ||
+                hdmi_text_controller_v1_0_inst.waterfall_white_read_data !== 2'b01 ||
+                {hdmi_text_controller_v1_0_inst.red,
+                 hdmi_text_controller_v1_0_inst.green,
+                 hdmi_text_controller_v1_0_inst.blue} !== 12'hFC0)
+                $fatal(1, "White-key waterfall ribbon has a black-key notch");
+
+            hdmi_text_controller_v1_0_inst.waterfall_ram[
+                {7'd5, 7'd40}] = 2'b10;
+            @(posedge pixel_clk);
+            #1;
+            if ({hdmi_text_controller_v1_0_inst.red,
+                 hdmi_text_controller_v1_0_inst.green,
+                 hdmi_text_controller_v1_0_inst.blue} !== 12'h4FF)
+                $fatal(1, "Active black-key ribbon did not render above its white key");
+            hdmi_text_controller_v1_0_inst.waterfall_ram[
+                {7'd5, 7'd40}] = 2'b00;
+
+            release hdmi_text_controller_v1_0_inst.drawX;
+            release hdmi_text_controller_v1_0_inst.drawY;
+            release hdmi_text_controller_v1_0_inst.waterfall_wr_row;
+            release hdmi_text_controller_v1_0_inst.hw_active_keys_sync2;
+            release hdmi_text_controller_v1_0_inst.wave_sel_sync2;
+        end
+    endtask
+
+    task check_waterfall_ram_init;
+        begin
+            for (int addr = 0; addr < 16384; addr++) begin
+                if (hdmi_text_controller_v1_0_inst.waterfall_ram[addr] !==
+                    2'b00)
+                    $fatal(1, "Waterfall BRAM entry %0d was not initialized",
+                           addr);
+            end
+        end
+    endtask
+
+    task check_piano_adsr_packing;
+        begin
+            axi_write(32'h30, 32'h23006E0B);
+            axi_read(32'h30, tb_read);
+            if (tb_read[7:0] !== 8'h0B ||
+                tb_read[15:8] !== 8'h6E ||
+                tb_read[23:16] !== 8'h00 ||
+                tb_read[31:24] !== 8'h23)
+                $fatal(1, "Piano ADSR bytes were packed incorrectly: %h", tb_read);
+
+            force hdmi_text_controller_v1_0_inst.adsr_config_sync2 =
+                32'h23006E0B;
+            force hdmi_text_controller_v1_0_inst.drawX = 10'd264;
+            force hdmi_text_controller_v1_0_inst.drawY = 10'd22;
+            #1;
+            if ({hdmi_text_controller_v1_0_inst.red,
+                 hdmi_text_controller_v1_0_inst.green,
+                 hdmi_text_controller_v1_0_inst.blue} !== 12'h4A8)
+                $fatal(1, "Piano attack bar is missing from the HUD");
+
+            force hdmi_text_controller_v1_0_inst.drawY = 10'd29;
+            #1;
+            if ({hdmi_text_controller_v1_0_inst.red,
+                 hdmi_text_controller_v1_0_inst.green,
+                 hdmi_text_controller_v1_0_inst.blue} !== 12'h4A8)
+                $fatal(1, "Piano decay bar is missing from the HUD");
+
+            force hdmi_text_controller_v1_0_inst.drawY = 10'd36;
+            #1;
+            if ({hdmi_text_controller_v1_0_inst.red,
+                 hdmi_text_controller_v1_0_inst.green,
+                 hdmi_text_controller_v1_0_inst.blue} === 12'h4A8)
+                $fatal(1, "Piano sustain bar should be empty");
+
+            force hdmi_text_controller_v1_0_inst.drawY = 10'd43;
+            #1;
+            if ({hdmi_text_controller_v1_0_inst.red,
+                 hdmi_text_controller_v1_0_inst.green,
+                 hdmi_text_controller_v1_0_inst.blue} !== 12'h4A8)
+                $fatal(1, "Piano release bar is missing from the HUD");
+
+            release hdmi_text_controller_v1_0_inst.adsr_config_sync2;
+            release hdmi_text_controller_v1_0_inst.drawX;
+            release hdmi_text_controller_v1_0_inst.drawY;
+            axi_write(32'h30, 32'h28991204);
+        end
+    endtask
+
+    task check_idle_spectrum_cap;
+        begin
+            force hdmi_text_controller_v1_0_inst.spec_band_snapshot = 48'd0;
+            hdmi_text_controller_v1_0_inst.piano_instance.peak_hold[0] =
+                6'd1;
+            force hdmi_text_controller_v1_0_inst.drawX = 10'd428;
+            force hdmi_text_controller_v1_0_inst.drawY = 10'd213;
+            #1;
+            if ({hdmi_text_controller_v1_0_inst.red,
+                 hdmi_text_controller_v1_0_inst.green,
+                 hdmi_text_controller_v1_0_inst.blue} === 12'hFF8)
+                $fatal(1, "Silent spectrum band displayed a peak-hold cap");
+            release hdmi_text_controller_v1_0_inst.spec_band_snapshot;
+            hdmi_text_controller_v1_0_inst.piano_instance.peak_hold[0] =
+                6'd0;
+            release hdmi_text_controller_v1_0_inst.drawX;
+            release hdmi_text_controller_v1_0_inst.drawY;
+        end
+    endtask
+
+    task pulse_spectrum_sample(input logic signed [15:0] sample);
+        begin
+            wait (!hdmi_text_controller_v1_0_inst.synth_instance.spec_filter_active &&
+                  !hdmi_text_controller_v1_0_inst.synth_instance.spec_band_active);
+            @(negedge aclk);
+            force hdmi_text_controller_v1_0_inst.synth_instance.audio_sample =
+                sample;
+            force hdmi_text_controller_v1_0_inst.synth_instance.envelope_sample_tick =
+                1'b1;
+            @(posedge aclk);
+            #1;
+            release hdmi_text_controller_v1_0_inst.synth_instance.envelope_sample_tick;
+            release hdmi_text_controller_v1_0_inst.synth_instance.audio_sample;
+            wait (!hdmi_text_controller_v1_0_inst.synth_instance.spec_filter_active &&
+                  !hdmi_text_controller_v1_0_inst.synth_instance.spec_band_active);
+        end
+    endtask
+
+    task check_spectrum_filter;
+        integer high_band_residual;
+        integer subbass_residual;
+        begin
+            repeat (8)
+                pulse_spectrum_sample(16'sd20000);
+            if (hdmi_text_controller_v1_0_inst.synth_instance.spec_band[5:0] <
+                    6'd9 ||
+                hdmi_text_controller_v1_0_inst.synth_instance.spec_band[11:6] <
+                    6'd4 ||
+                hdmi_text_controller_v1_0_inst.synth_instance.spec_band[17:12] <
+                    6'd2 ||
+                hdmi_text_controller_v1_0_inst.synth_instance.spec_band[23:18] <
+                    6'd1 ||
+                hdmi_text_controller_v1_0_inst.synth_instance.spec_band[47:42] ==
+                    6'd0)
+                $fatal(1, "Spectrum filter bank did not raise bass and upper bands");
+
+            repeat (20)
+                pulse_spectrum_sample(16'sd0);
+            high_band_residual =
+                $signed(hdmi_text_controller_v1_0_inst.synth_instance.lp_state[0]) -
+                $signed(hdmi_text_controller_v1_0_inst.synth_instance.lp_state[1]);
+            if (high_band_residual < 0)
+                high_band_residual = -high_band_residual;
+            subbass_residual =
+                $signed(hdmi_text_controller_v1_0_inst.synth_instance.lp_state[7]);
+            if (subbass_residual < 0)
+                subbass_residual = -subbass_residual;
+            if (high_band_residual >= subbass_residual)
+                $fatal(1, "Upper filter bands did not decay faster than sub-bass");
+        end
+    endtask
+
     // Test vectors
     initial begin: TEST_VECTORS
         arstn = 0;
         repeat (4) @(posedge aclk);
         arstn <= 1;
         wait (hdmi_text_controller_v1_0_inst.midi_engine_instance.ms_tick);
+        $display("PASS: shared 1 ms tick");
         #1;
         if (hdmi_text_controller_v1_0_inst.midi_engine_instance.ms_counter !==
             17'd99999)
@@ -427,6 +662,22 @@ module hdmi_text_controller_tb();
         if (hdmi_text_controller_v1_0_inst.midi_engine_instance.ms_tick !== 1'b0 ||
             hdmi_text_controller_v1_0_inst.midi_engine_instance.ms_counter !== 17'd0)
             $fatal(1, "Shared millisecond tick did not pulse for exactly one clock");
+
+        $display("TEST: waterfall BRAM initialization");
+        check_waterfall_ram_init();
+        $display("PASS: waterfall BRAM initialization");
+        $display("TEST: waterfall history");
+        check_waterfall_history();
+        $display("PASS: waterfall history");
+        $display("TEST: spectrum filter bank");
+        check_spectrum_filter();
+        $display("PASS: spectrum filter bank");
+        $display("TEST: Piano ADSR packing and HUD");
+        check_piano_adsr_packing();
+        $display("PASS: Piano ADSR packing and HUD");
+        $display("TEST: idle spectrum cap");
+        check_idle_spectrum_cap();
+        $display("PASS: idle spectrum cap");
 
         axi_write(32'h00, 32'h00000005);
         axi_write(32'h04, 32'h00000001);
@@ -806,7 +1057,8 @@ module hdmi_text_controller_tb();
         `ifdef SIM_VIDEO
         @(posedge pixel_vs);
         @(negedge pixel_vs);
-        save_bmp("lab7_2_sim.bmp");
+        if (capture_bitmap)
+            save_bmp("lab7_2_sim.bmp");
         `endif
         $finish();
     end

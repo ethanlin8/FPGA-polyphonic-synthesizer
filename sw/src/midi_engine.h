@@ -3,9 +3,11 @@
 
 #include <stdint.h>
 
-/* Packed as {release_10ms, sustain_0_to_255, decay_10ms, attack_ms}. */
+/* Packed as [31:24]=release/10 ms, [23:16]=sustain, [15:8]=decay/10 ms,
+ * [7:0]=attack/ms. Piano: 350 ms release, 0 sustain, 1.1 s decay, 11 ms attack.
+ */
 #define MIDI_ADSR_DEFAULT_CONFIG 0x28991204U
-#define MIDI_ADSR_PIANO_CONFIG 0x236E000BU
+#define MIDI_ADSR_PIANO_CONFIG 0x23006E0BU
 
 void midi_engine_init(uint32_t base_addr);
 void midi_send_packet(uint8_t status, uint8_t data1, uint8_t data2);

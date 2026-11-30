@@ -12,6 +12,7 @@ module poly_synth_core (
     output logic [7:0]   voice_idle,
     output logic [7:0]   scope_sample,
     output logic         scope_sample_tick,
+    output logic [47:0]  spec_band,
     output logic         audio_out
 );
 
@@ -114,6 +115,26 @@ module poly_synth_core (
     logic [16:0] attack_samples_next;
     logic [16:0] decay_samples_next;
     logic [16:0] release_samples_next;
+    logic signed [15:0] spec_sample_reg;
+    logic signed [15:0] lp_state [0:7];
+    logic [5:0] spec_level [0:7];
+    logic spec_filter_active;
+    logic spec_filter_phase;
+    logic [2:0] spec_filter_index;
+    logic signed [16:0] spec_filter_delta;
+    logic signed [15:0] spec_filter_base;
+    logic [3:0] spec_filter_shift;
+    logic signed [16:0] spec_filter_delta_next;
+    logic signed [16:0] spec_filter_update_next;
+    logic spec_band_active;
+    logic [1:0] spec_band_phase;
+    logic [2:0] spec_band_index;
+    logic signed [16:0] spec_band_delta;
+    logic signed [16:0] spec_band_delta_next;
+    logic [16:0] spec_band_magnitude;
+    logic [16:0] spec_band_abs_next;
+    logic [5:0] spec_band_height_next;
+    logic [17:0] spec_decay_counter;
 
     localparam logic [2:0] ENV_IDLE = 3'd0;
     localparam logic [2:0] ENV_ATTACK = 3'd1;
@@ -461,6 +482,28 @@ module poly_synth_core (
         decay_samples_next = duration_to_samples(decay_units);
         release_samples_next = duration_to_samples(release_units);
         envelope_sample_tick = (envelope_clock_divider == 11'd2047);
+        spec_filter_delta_next =
+            $signed({spec_sample_reg[15], spec_sample_reg}) -
+            $signed({lp_state[spec_filter_index][15],
+                     lp_state[spec_filter_index]});
+        spec_filter_update_next =
+            $signed({spec_filter_base[15], spec_filter_base}) +
+            ($signed(spec_filter_delta) >>> spec_filter_shift);
+        if (spec_band_index == 3'd7)
+            spec_band_delta_next =
+                $signed({lp_state[7][15], lp_state[7]});
+        else
+            spec_band_delta_next =
+                $signed({lp_state[spec_band_index][15],
+                         lp_state[spec_band_index]}) -
+                $signed({lp_state[spec_band_index + 1'b1][15],
+                         lp_state[spec_band_index + 1'b1]});
+        spec_band_abs_next = spec_band_delta[16] ?
+                             -spec_band_delta : spec_band_delta;
+        if (spec_band_magnitude >= 17'd8064)
+            spec_band_height_next = 6'd63;
+        else
+            spec_band_height_next = spec_band_magnitude[12:7];
 
         for (int voice = 0; voice < 8; voice++) begin
             voice_running[voice] = voice_gate[voice] ||
@@ -558,6 +601,11 @@ module poly_synth_core (
             dac_sample = 16'sh8000;
         else
             dac_sample = clipped_sample[15:0];
+    end
+
+    always_comb begin
+        for (int band = 0; band < 8; band++)
+            spec_band[band*6 +: 6] = spec_level[band];
         echo_feedback_term = echo_feedback_attenuate(echo_read_data);
         echo_wet_term = echo_wet_attenuate(echo_read_data);
         echo_feedback_sum = $signed({{2{echo_pending_mixed[15]}},
@@ -605,6 +653,90 @@ module poly_synth_core (
             scope_sample_tick <= envelope_sample_tick;
             if (envelope_sample_tick)
                 scope_sample <= audio_sample[15:8] ^ 8'h80;
+        end
+    end
+
+    always_ff @(posedge Clk) begin
+        if (Reset) begin
+            spec_sample_reg <= 0;
+            spec_filter_active <= 0;
+            spec_filter_phase <= 0;
+            spec_filter_index <= 0;
+            spec_filter_delta <= 0;
+            spec_filter_base <= 0;
+            spec_filter_shift <= 1;
+            spec_band_active <= 0;
+            spec_band_phase <= 0;
+            spec_band_index <= 0;
+            spec_band_delta <= 0;
+            spec_band_magnitude <= 0;
+            spec_decay_counter <= 0;
+            for (int band = 0; band < 8; band++) begin
+                lp_state[band] <= 0;
+                spec_level[band] <= 0;
+            end
+        end else begin
+            if (spec_decay_counter == 18'd199999) begin
+                spec_decay_counter <= 0;
+                for (int band = 0; band < 8; band++) begin
+                    if (spec_level[band] != 0)
+                        spec_level[band] <= spec_level[band] - 1'b1;
+                end
+            end else begin
+                spec_decay_counter <= spec_decay_counter + 1'b1;
+            end
+
+            if (envelope_sample_tick &&
+                !spec_filter_active && !spec_band_active) begin
+                spec_sample_reg <= audio_sample;
+                spec_filter_active <= 1;
+                spec_filter_phase <= 0;
+                spec_filter_index <= 0;
+            end
+
+            if (spec_filter_active) begin
+                if (!spec_filter_phase) begin
+                    spec_filter_delta <= spec_filter_delta_next;
+                    spec_filter_base <= lp_state[spec_filter_index];
+                    spec_filter_shift <= {1'b0, spec_filter_index} + 4'd1;
+                    spec_filter_phase <= 1;
+                end else begin
+                    lp_state[spec_filter_index] <=
+                        spec_filter_update_next[15:0];
+                    spec_filter_phase <= 0;
+                    if (spec_filter_index == 3'd7) begin
+                        spec_filter_active <= 0;
+                        spec_band_active <= 1;
+                        spec_band_phase <= 0;
+                        spec_band_index <= 0;
+                    end else begin
+                        spec_filter_index <= spec_filter_index + 1'b1;
+                    end
+                end
+            end else if (spec_band_active) begin
+                case (spec_band_phase)
+                    2'd0: begin
+                        spec_band_delta <= spec_band_delta_next;
+                        spec_band_phase <= 2'd1;
+                    end
+                    2'd1: begin
+                        spec_band_magnitude <= spec_band_abs_next;
+                        spec_band_phase <= 2'd2;
+                    end
+                    default: begin
+                        if (spec_band_height_next > spec_level[spec_band_index])
+                            spec_level[spec_band_index] <=
+                                spec_band_height_next;
+                        if (spec_band_index == 3'd7) begin
+                            spec_band_active <= 0;
+                            spec_band_phase <= 0;
+                        end else begin
+                            spec_band_index <= spec_band_index + 1'b1;
+                            spec_band_phase <= 0;
+                        end
+                    end
+                endcase
+            end
         end
     end
 

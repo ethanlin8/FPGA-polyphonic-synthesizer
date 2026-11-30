@@ -349,7 +349,7 @@
         <spirit:parameters>
           <spirit:parameter>
             <spirit:name>viewChecksum</spirit:name>
-            <spirit:value>b01d66be</spirit:value>
+            <spirit:value>323e179e</spirit:value>
           </spirit:parameter>
         </spirit:parameters>
       </spirit:view>
@@ -374,7 +374,7 @@
         <spirit:parameters>
           <spirit:parameter>
             <spirit:name>viewChecksum</spirit:name>
-            <spirit:value>b01d66be</spirit:value>
+            <spirit:value>323e179e</spirit:value>
           </spirit:parameter>
         </spirit:parameters>
       </spirit:view>
@@ -431,7 +431,7 @@
         <spirit:parameters>
           <spirit:parameter>
             <spirit:name>viewChecksum</spirit:name>
-            <spirit:value>393335f3</spirit:value>
+            <spirit:value>8dc93903</spirit:value>
           </spirit:parameter>
         </spirit:parameters>
       </spirit:view>
@@ -892,7 +892,7 @@
       <spirit:file>
         <spirit:name>src/hdmi_text_controller_v2_0.sv</spirit:name>
         <spirit:fileType>systemVerilogSource</spirit:fileType>
-        <spirit:userFileType>CHECKSUM_f6d5e06e</spirit:userFileType>
+        <spirit:userFileType>CHECKSUM_1dbe4dc2</spirit:userFileType>
       </spirit:file>
     </spirit:fileSet>
     <spirit:fileSet>
@@ -1118,14 +1118,14 @@
         <xilinx:xpmLibrary>XPM_CDC</xilinx:xpmLibrary>
         <xilinx:xpmLibrary>XPM_MEMORY</xilinx:xpmLibrary>
       </xilinx:xpmLibraries>
-      <xilinx:coreRevision>41</xilinx:coreRevision>
-      <xilinx:coreCreationDateTime>2026-11-26T20:05:25Z</xilinx:coreCreationDateTime>
+      <xilinx:coreRevision>43</xilinx:coreRevision>
+      <xilinx:coreCreationDateTime>2026-11-28T08:50:31Z</xilinx:coreCreationDateTime>
     </xilinx:coreExtensions>
     <xilinx:packagingInfo>
       <xilinx:xilinxVersion>2022.2</xilinx:xilinxVersion>
       <xilinx:checksum xilinx:scope="busInterfaces" xilinx:value="edcb2ad1"/>
       <xilinx:checksum xilinx:scope="memoryMaps" xilinx:value="60746b78"/>
-      <xilinx:checksum xilinx:scope="fileGroups" xilinx:value="8ee1ee76"/>
+      <xilinx:checksum xilinx:scope="fileGroups" xilinx:value="94359e37"/>
       <xilinx:checksum xilinx:scope="ports" xilinx:value="61530628"/>
       <xilinx:checksum xilinx:scope="hdlParameters" xilinx:value="30bf43bf"/>
       <xilinx:checksum xilinx:scope="parameters" xilinx:value="6374c71d"/>

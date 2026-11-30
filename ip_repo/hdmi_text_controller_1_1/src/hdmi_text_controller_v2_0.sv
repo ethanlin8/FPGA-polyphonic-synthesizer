@@ -79,6 +79,8 @@ module hdmi_text_controller_v2_0 #
     (* ASYNC_REG = "TRUE" *) logic [4:0] firmware_status_sync2;
     (* ASYNC_REG = "TRUE" *) logic [1:0] effect_status_sync1;
     (* ASYNC_REG = "TRUE" *) logic [1:0] effect_status_sync2;
+    (* ASYNC_REG = "TRUE" *) logic [47:0] spec_band_sync1;
+    (* ASYNC_REG = "TRUE" *) logic [47:0] spec_band_sync2;
     logic [87:0] display_active_keys;
     logic [255:0] tuning_words;
     logic [7:0] voice_gate;
@@ -112,16 +114,50 @@ module hdmi_text_controller_v2_0 #
     (* ASYNC_REG = "TRUE" *) logic scope_valid_sync2;
     logic [7:0] scope_read_sample;
     logic [7:0] scope_previous_read_sample;
+    logic [47:0] analyzer_spec_band;
+    logic [47:0] spec_band_snapshot;
+    logic frame_tick;
+    logic vertical_blank;
+    logic [13:0] waterfall_fetch_addr;
+    logic [13:0] waterfall_white_fetch_addr;
+    logic [6:0] waterfall_wr_row;
+    logic [6:0] waterfall_sweep_index;
+    logic waterfall_sweep_active;
+    logic [87:0] waterfall_key_snapshot;
+    logic [1:0] waterfall_wave_snapshot;
+    logic [127:0] waterfall_row_valid;
+    logic [1:0] waterfall_row_wave [0:127];
+    logic [1:0] waterfall_read_data;
+    logic [1:0] waterfall_white_read_data;
+    logic waterfall_read_valid;
+    logic [1:0] waterfall_read_wave;
+    logic [10:0] scope_scaled_x;
+    (* ram_style = "block" *) logic [1:0] waterfall_ram [0:16383];
+
+    initial begin
+        for (integer init_idx = 0; init_idx < 16384; init_idx++)
+            waterfall_ram[init_idx] = 2'b00;
+    end
 
     assign bram_addr = 11'b0;
     assign display_active_keys = hw_active_keys_sync2 |
                                  {24'b0, active_keys_sync2};
     assign selected_wave = wave_override_enable ? wave_sel : engine_wave_sel;
-    assign scope_read_addr = (drawX >= 10'd63) ?
-                             (drawX - 10'd63) : 9'd0;
+    assign frame_tick = (drawX == 10'd0) && (drawY == 10'd480);
+    assign vertical_blank = (drawY >= 10'd480);
     
     assign Clk = axi_aclk;
     assign reset_ah = ~axi_aresetn;
+
+    always_comb begin
+        if ((drawX >= 10'd24) && (drawX <= 10'd407)) begin
+            scope_scaled_x = ({1'b0, drawX} - 11'd24) << 2;
+            scope_read_addr = scope_scaled_x / 11'd3;
+        end else begin
+            scope_scaled_x = 0;
+            scope_read_addr = 0;
+        end
+    end
 
     always_ff @(posedge clk_25MHz) begin
         if (reset_ah) begin
@@ -139,6 +175,9 @@ module hdmi_text_controller_v2_0 #
             firmware_status_sync2 <= 0;
             effect_status_sync1 <= 0;
             effect_status_sync2 <= 0;
+            spec_band_sync1 <= 0;
+            spec_band_sync2 <= 0;
+            spec_band_snapshot <= 0;
             scope_valid_sync1 <= 0;
             scope_valid_sync2 <= 0;
         end else begin
@@ -156,8 +195,66 @@ module hdmi_text_controller_v2_0 #
             firmware_status_sync2 <= firmware_status_sync1;
             effect_status_sync1 <= {echo_en, sustain_pedal};
             effect_status_sync2 <= effect_status_sync1;
+            spec_band_sync1 <= analyzer_spec_band;
+            spec_band_sync2 <= spec_band_sync1;
+            if (frame_tick)
+                spec_band_snapshot <= spec_band_sync2;
             scope_valid_sync1 <= scope_valid_frame;
             scope_valid_sync2 <= scope_valid_sync1;
+        end
+    end
+
+    always_ff @(posedge clk_25MHz) begin
+        if (reset_ah) begin
+            waterfall_wr_row <= 0;
+            waterfall_sweep_index <= 0;
+            waterfall_sweep_active <= 0;
+            waterfall_key_snapshot <= 0;
+            waterfall_wave_snapshot <= 0;
+            waterfall_white_read_data <= 0;
+            waterfall_row_valid <= 0;
+            for (int row = 0; row < 128; row++)
+                waterfall_row_wave[row] <= 0;
+        end else begin
+            if (frame_tick) begin
+                waterfall_wr_row <= waterfall_wr_row + 1'b1;
+                waterfall_key_snapshot <= hw_active_keys_sync2;
+                waterfall_wave_snapshot <= wave_sel_sync2;
+                waterfall_sweep_index <= 0;
+                waterfall_sweep_active <= 1;
+            end else if (vertical_blank && waterfall_sweep_active) begin
+                waterfall_ram[{waterfall_wr_row, waterfall_sweep_index}] <=
+                    waterfall_key_snapshot[waterfall_sweep_index] ?
+                    ((waterfall_wave_snapshot == 2'd3) ? 2'b01 :
+                     (waterfall_wave_snapshot == 2'd0) ? 2'b10 : 2'b11) :
+                    2'b00;
+                if (waterfall_sweep_index == 7'd87) begin
+                    waterfall_sweep_active <= 0;
+                    waterfall_row_valid[waterfall_wr_row] <= 1;
+                    waterfall_row_wave[waterfall_wr_row] <=
+                        waterfall_wave_snapshot;
+                end else begin
+                    waterfall_sweep_index <= waterfall_sweep_index + 1'b1;
+                end
+            end
+
+            if (!(vertical_blank && waterfall_sweep_active))
+                waterfall_white_read_data <=
+                    waterfall_ram[waterfall_white_fetch_addr];
+        end
+    end
+
+    always_ff @(posedge clk_25MHz) begin
+        if (reset_ah) begin
+            waterfall_read_data <= 0;
+            waterfall_read_valid <= 0;
+            waterfall_read_wave <= 0;
+        end else begin
+            waterfall_read_data <= waterfall_ram[waterfall_fetch_addr];
+            waterfall_read_valid <=
+                waterfall_row_valid[waterfall_fetch_addr[13:7]];
+            waterfall_read_wave <=
+                waterfall_row_wave[waterfall_fetch_addr[13:7]];
         end
     end
 
@@ -314,6 +411,14 @@ hdmi_text_controller_v2_0_AXI # (
         .scope_previous_sample(scope_previous_read_sample),
         .scope_valid(scope_valid_sync2),
         .wave_sel(wave_sel_sync2),
+        .spec_band(spec_band_snapshot),
+        .waterfall_data(waterfall_read_data),
+        .waterfall_white_data(waterfall_white_read_data),
+        .waterfall_valid(waterfall_read_valid),
+        .waterfall_wave(waterfall_read_wave),
+        .waterfall_wr_row(waterfall_wr_row),
+        .waterfall_fetch_addr(waterfall_fetch_addr),
+        .waterfall_white_fetch_addr(waterfall_white_fetch_addr),
         .voice_gate(voice_gate_sync2),
         .adsr_config(adsr_config_sync2),
         .firmware_status(firmware_status_sync2),
@@ -354,6 +459,7 @@ hdmi_text_controller_v2_0_AXI # (
         .voice_idle(voice_idle),
         .scope_sample(scope_sample),
         .scope_sample_tick(scope_sample_tick),
+        .spec_band(analyzer_spec_band),
         .audio_out(audio_out)
     );
     
