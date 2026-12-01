@@ -3,6 +3,8 @@ module midi_synth_engine (
     input  logic         Reset,
     input  logic         event_valid,
     input  logic [23:0]  event_packet,
+    input  logic [1:0]   arp_mode,
+    input  logic [7:0]   arp_rate_div,
     input  logic [7:0]   voice_idle,
     output logic [255:0] tuning_words,
     output logic [55:0]  velocity_words,
@@ -64,6 +66,20 @@ module midi_synth_engine (
     logic [7:0] sustained_match_mask;
     logic sustained_match_valid;
     logic [2:0] sustained_match_voice;
+    logic [127:0] held_notes;
+    logic [6:0] held_velocity [0:127];
+    logic [1:0] arp_mode_q;
+    logic [6:0] arp_current_note;
+    logic arp_current_valid;
+    logic arp_direction_up;
+    logic arp_scan_active;
+    logic arp_scan_direction_up;
+    logic arp_scan_reverse_pending;
+    logic [6:0] arp_scan_note;
+    logic [6:0] arp_scan_remaining;
+    logic [3:0] arp_sub_ms;
+    logic [7:0] arp_rate_counter;
+    logic arp_rate_tick;
 
     integer voice;
 
@@ -300,10 +316,16 @@ module midi_synth_engine (
         for (int i = 0; i < 8; i++) begin
             tuning_words[i*32 +: 32] = tuning_word_reg[i];
             velocity_words[i*7 +: 7] = voice_velocity[i];
-            if (voice_gate[i] && !voice_sustained[i] &&
+            if (arp_mode == 2'b00 && voice_gate[i] && !voice_sustained[i] &&
                 voice_note[i] >= 7'd21 &&
                 voice_note[i] <= 7'd108)
                 hw_active_keys[voice_note[i] - 7'd21] = 1'b1;
+        end
+        if (arp_mode != 2'b00) begin
+            for (int note = 21; note <= 108; note++) begin
+                if (held_notes[note])
+                    hw_active_keys[note - 21] = 1'b1;
+            end
         end
     end
 
@@ -333,6 +355,18 @@ module midi_synth_engine (
             voice_gate_retrigger <= 0;
             sustain_pedal <= 0;
             ms_counter <= 0;
+            held_notes <= 0;
+            arp_mode_q <= 0;
+            arp_current_note <= 0;
+            arp_current_valid <= 0;
+            arp_direction_up <= 1;
+            arp_scan_active <= 0;
+            arp_scan_direction_up <= 1;
+            arp_scan_reverse_pending <= 0;
+            arp_scan_note <= 0;
+            arp_scan_remaining <= 0;
+            arp_sub_ms <= 0;
+            arp_rate_counter <= 0;
             for (voice = 0; voice < 8; voice++) begin
                 voice_note[voice] <= 0;
                 voice_age[voice] <= 0;
@@ -345,11 +379,62 @@ module midi_synth_engine (
                 tuning_word_reg[voice] <= 0;
                 sustain_ms[voice] <= 0;
             end
+            for (int note = 0; note < 128; note++)
+                held_velocity[note] <= 0;
         end else begin
             if (ms_tick)
                 ms_counter <= 0;
             else
                 ms_counter <= ms_counter + 1'b1;
+
+            if (arp_mode == 2'b00) begin
+                arp_sub_ms <= 0;
+                arp_rate_counter <= 0;
+            end else if (ms_tick) begin
+                if (arp_sub_ms == 4'd9) begin
+                    arp_sub_ms <= 0;
+                    if (arp_rate_counter >=
+                        ((arp_rate_div == 0) ? 8'd11 :
+                         (arp_rate_div - 1'b1))) begin
+                        arp_rate_counter <= 0;
+                        if (!arp_scan_active &&
+                            (|held_notes[108:21])) begin
+                            arp_scan_active <= 1;
+                            arp_scan_reverse_pending <= 0;
+                            if (arp_current_valid) begin
+                                arp_scan_direction_up <=
+                                    (arp_mode == 2'b11) ?
+                                    arp_direction_up : (arp_mode == 2'b01);
+                                if ((arp_mode == 2'b11) ?
+                                    arp_direction_up : (arp_mode == 2'b01)) begin
+                                    arp_scan_note <=
+                                        (arp_mode != 2'b11 &&
+                                         arp_current_note >= 7'd108) ?
+                                        7'd21 : arp_current_note + 1'b1;
+                                    arp_scan_remaining <=
+                                        (arp_mode == 2'b11) ? 7'd87 : 7'd88;
+                                end else begin
+                                    arp_scan_note <=
+                                        (arp_mode != 2'b11 &&
+                                         arp_current_note <= 7'd21) ?
+                                        7'd108 : arp_current_note - 1'b1;
+                                    arp_scan_remaining <=
+                                        (arp_mode == 2'b11) ? 7'd87 : 7'd88;
+                                end
+                            end else begin
+                                arp_scan_direction_up <= (arp_mode != 2'b10);
+                                arp_scan_note <=
+                                    (arp_mode == 2'b10) ? 7'd108 : 7'd21;
+                                arp_scan_remaining <= 7'd88;
+                            end
+                        end
+                    end else begin
+                        arp_rate_counter <= arp_rate_counter + 1'b1;
+                    end
+                end else begin
+                    arp_sub_ms <= arp_sub_ms + 1'b1;
+                end
+            end
 
             voice_clear <= 0;
             voice_gate_retrigger <= 0;
@@ -428,8 +513,10 @@ module midi_synth_engine (
                     4'h8, 4'h9: begin
                         if ((fifo_event[23:20] == 4'h8) ||
                             (fifo_event[7:0] == 0)) begin
+                            held_notes[folded_note] <= 1'b0;
                             for (voice = 0; voice < 8; voice++) begin
-                                if (voice_assigned[voice] &&
+                                if (arp_mode == 2'b00 &&
+                                    voice_assigned[voice] &&
                                     voice_note[voice] == folded_note) begin
                                     if (sustain_pedal) begin
                                         voice_key_down[voice] <= 0;
@@ -440,13 +527,22 @@ module midi_synth_engine (
                                     end
                                 end
                             end
+                            if (arp_mode != 2'b00 &&
+                                arp_current_valid &&
+                                (arp_current_note == folded_note)) begin
+                                voice_key_down[0] <= 0;
+                                voice_sustained[0] <= 0;
+                                arp_current_valid <= 0;
+                            end
                         end else begin
-                            if (sustained_match_valid) begin
+                            held_notes[folded_note] <= 1'b1;
+                            held_velocity[folded_note] <= fifo_event[6:0];
+                            if (arp_mode == 2'b00 && sustained_match_valid) begin
                                 pending_note_on <= 1;
                                 pending_voice <= sustained_match_voice;
                                 pending_note <= folded_note;
                                 pending_velocity <= fifo_event[6:0];
-                            end else begin
+                            end else if (arp_mode == 2'b00) begin
                                 allocation_stage_valid <= 1;
                                 allocation_idle_mask <=
                                     voice_idle & ~voice_key_down & ~voice_sustained;
@@ -492,6 +588,9 @@ module midi_synth_engine (
                                      fifo_event[15:8] == 8'd123) begin
                             voice_clear <= 1;
                             sustain_pedal <= 1'b0;
+                            held_notes <= 0;
+                            arp_current_valid <= 0;
+                            arp_scan_active <= 0;
                             voice_assigned <= 0;
                             voice_key_down <= 0;
                             voice_sustained <= 0;
@@ -507,6 +606,9 @@ module midi_synth_engine (
                         if (fifo_event[23:16] == 8'hFF) begin
                             voice_clear <= 1;
                             sustain_pedal <= 0;
+                            held_notes <= 0;
+                            arp_current_valid <= 0;
+                            arp_scan_active <= 0;
                             voice_assigned <= 0;
                             voice_key_down <= 0;
                             voice_sustained <= 0;
@@ -519,6 +621,88 @@ module midi_synth_engine (
                     default: begin
                     end
                 endcase
+            end
+
+            if (arp_mode != 2'b00) begin
+                if (arp_scan_active) begin
+                    if (held_notes[arp_scan_note]) begin
+                        pending_note_on <= 1;
+                        pending_voice <= 0;
+                        pending_note <= arp_scan_note;
+                        pending_velocity <= held_velocity[arp_scan_note];
+                        arp_current_note <= arp_scan_note;
+                        arp_current_valid <= 1;
+                        arp_direction_up <= arp_scan_direction_up;
+                        arp_scan_active <= 0;
+                        arp_scan_reverse_pending <= 0;
+                    end else if (arp_scan_remaining > 1) begin
+                        arp_scan_remaining <= arp_scan_remaining - 1'b1;
+                        if (arp_mode == 2'b11 &&
+                            ((arp_scan_direction_up &&
+                              arp_scan_note >= 7'd108) ||
+                             (!arp_scan_direction_up &&
+                              arp_scan_note <= 7'd21))) begin
+                            arp_scan_remaining <= 1;
+                        end else if (arp_scan_direction_up) begin
+                            arp_scan_note <=
+                                (arp_scan_note >= 7'd108) ?
+                                7'd21 : arp_scan_note + 1'b1;
+                        end else begin
+                            arp_scan_note <=
+                                (arp_scan_note <= 7'd21) ?
+                                7'd108 : arp_scan_note - 1'b1;
+                        end
+                    end else if (arp_mode == 2'b11 &&
+                                 arp_current_valid &&
+                                 !arp_scan_reverse_pending) begin
+                        arp_scan_direction_up <= !arp_scan_direction_up;
+                        arp_scan_reverse_pending <= 1;
+                        arp_scan_remaining <= 7'd87;
+                        arp_scan_note <= arp_scan_direction_up ?
+                                         arp_current_note - 1'b1 :
+                                         arp_current_note + 1'b1;
+                    end else begin
+                        arp_scan_active <= 0;
+                        arp_scan_reverse_pending <= 0;
+                    end
+                end
+
+                if (arp_current_valid &&
+                    !(|held_notes[108:21])) begin
+                    voice_key_down[0] <= 0;
+                    voice_sustained[0] <= 0;
+                    arp_current_valid <= 0;
+                    arp_scan_active <= 0;
+                end
+            end
+
+            if (arp_mode != arp_mode_q) begin
+                arp_mode_q <= arp_mode;
+                arp_scan_active <= 0;
+                arp_scan_reverse_pending <= 0;
+                arp_current_valid <= 0;
+                arp_rate_counter <= 0;
+                arp_sub_ms <= 0;
+                pending_note_on <= 0;
+                allocation_stage_valid <= 0;
+                voice_clear <= 1;
+                voice_assigned <= 0;
+                voice_key_down <= 0;
+                voice_sustained <= 0;
+                for (voice = 0; voice < 8; voice++) begin
+                    base_tuning[voice] <= 0;
+                    voice_velocity[voice] <= 0;
+                end
+                if (arp_mode == 0 && arp_current_valid &&
+                    held_notes[arp_current_note]) begin
+                    voice_assigned[0] <= 1;
+                    voice_key_down[0] <= 1;
+                    voice_note[0] <= arp_current_note;
+                    base_tuning[0] <=
+                        note_tuning(arp_current_note - 7'd21);
+                    voice_velocity[0] <= held_velocity[arp_current_note];
+                    voice_age[0] <= age_counter;
+                end
             end
         end
     end

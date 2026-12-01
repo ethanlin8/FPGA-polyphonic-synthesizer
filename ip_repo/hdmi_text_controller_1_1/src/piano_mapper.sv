@@ -20,6 +20,8 @@ module piano_mapper (
     input  logic [7:0]  voice_gate,
     input  logic [31:0] adsr_config,
     input  logic [4:0]  firmware_status,
+    input logic [7:0]  master_vol,
+    input logic [1:0]  arp_mode,
     output logic [13:0] waterfall_fetch_addr,
     output logic [13:0] waterfall_white_fetch_addr,
     output logic [3:0] Red,
@@ -456,17 +458,25 @@ module piano_mapper (
                     default: text_character = 0;
                 endcase
             end else if ((DrawY >= 10'd12) && (DrawY < 10'd18) &&
-                         (DrawX >= 10'd410) && (DrawX < 10'd426)) begin
+                         (DrawX >= 10'd410) && (DrawX < 10'd434)) begin
                 text_active = 1'b1;
                 text_index = (DrawX - 10'd410) >> 2;
                 text_column = (DrawX - 10'd410) & 2'b11;
                 text_row = DrawY - 10'd12;
-                case (firmware_status[4:3])
-                    0: case (text_index) 0: text_character="I"; 1: text_character="D"; 2: text_character="L"; 3: text_character="E"; default: text_character=0; endcase
-                    1: case (text_index) 0: text_character="S"; 1: text_character="O"; 2: text_character="N"; 3: text_character="G"; default: text_character=0; endcase
-                    2: case (text_index) 0: text_character="R"; 1: text_character="E"; 2: text_character="C"; 3: text_character=0; default: text_character=0; endcase
-                    default: case (text_index) 0: text_character="L"; 1: text_character="O"; 2: text_character="O"; 3: text_character="P"; default: text_character=0; endcase
-                endcase
+                if (arp_mode != 2'b00) begin
+                    case (arp_mode)
+                        2'b01: case (text_index) 0: text_character="A"; 1: text_character="R"; 2: text_character="P"; 3: text_character=8'h20; 4: text_character="U"; 5: text_character="P"; default: text_character=0; endcase
+                        2'b10: case (text_index) 0: text_character="A"; 1: text_character="R"; 2: text_character="P"; 3: text_character=8'h20; 4: text_character="D"; 5: text_character="N"; default: text_character=0; endcase
+                        default: case (text_index) 0: text_character="A"; 1: text_character="R"; 2: text_character="P"; 3: text_character=8'h20; 4: text_character="U"; 5: text_character="D"; default: text_character=0; endcase
+                    endcase
+                end else begin
+                    case (firmware_status[4:3])
+                        0: case (text_index) 0: text_character="I"; 1: text_character="D"; 2: text_character="L"; 3: text_character="E"; default: text_character=0; endcase
+                        1: case (text_index) 0: text_character="S"; 1: text_character="O"; 2: text_character="N"; 3: text_character="G"; default: text_character=0; endcase
+                        2: case (text_index) 0: text_character="R"; 1: text_character="E"; 2: text_character="C"; 3: text_character=0; endcase
+                        default: case (text_index) 0: text_character="L"; 1: text_character="O"; 2: text_character="O"; 3: text_character="P"; default: text_character=0; endcase
+                    endcase
+                end
             end else if ((DrawY >= 10'd12) && (DrawY < 10'd18) &&
                          (DrawX >= 10'd456) && (DrawX < 10'd468)) begin
                 text_active = 1'b1;
@@ -490,6 +500,18 @@ module piano_mapper (
                     1: text_character = "C";
                     2: text_character = "H";
                     3: text_character = "O";
+                    default: text_character = 0;
+                endcase
+            end else if ((DrawY >= 10'd12) && (DrawY < 10'd18) &&
+                         (DrawX >= 10'd520) && (DrawX < 10'd532)) begin
+                text_active = 1'b1;
+                text_index = (DrawX - 10'd520) >> 2;
+                text_column = (DrawX - 10'd520) & 2'b11;
+                text_row = DrawY - 10'd12;
+                case (text_index)
+                    0: text_character = "V";
+                    1: text_character = "O";
+                    2: text_character = "L";
                     default: text_character = 0;
                 endcase
             end
@@ -556,6 +578,17 @@ module piano_mapper (
                     default: begin
                     end
                 endcase
+            end
+
+            if ((DrawY >= 10'd22) && (DrawY < 10'd29) &&
+                (DrawX >= 10'd540) && (DrawX < 10'd604)) begin
+                if ((DrawY == 10'd22) || (DrawY == 10'd28) ||
+                    (DrawX == 10'd540) || (DrawX == 10'd603))
+                    {Red, Green, Blue} = 12'h345;
+                else if ((DrawX - 10'd541) < {2'b0, master_vol[7:2]})
+                    {Red, Green, Blue} = 12'h4FC;
+                else
+                    {Red, Green, Blue} = 12'h123;
             end
         end else if ((DrawX >= 10'd24) && (DrawX <= 10'd407) &&
                      (DrawY >= 10'd72) && (DrawY <= 10'd223)) begin

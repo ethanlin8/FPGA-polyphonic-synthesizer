@@ -77,6 +77,14 @@ set_property PACKAGE_PIN E3 [get_ports {hex_gridB[1]}]
 set_property PACKAGE_PIN F5 [get_ports {hex_gridB[2]}]
 set_property PACKAGE_PIN H5 [get_ports {hex_gridB[3]}]
 
+# Urbana dual RGB LEDs: channel order is red, green, blue.
+set_property -dict { PACKAGE_PIN C9  IOSTANDARD LVCMOS33 } [get_ports {rgb0[0]}]
+set_property -dict { PACKAGE_PIN A9  IOSTANDARD LVCMOS33 } [get_ports {rgb0[1]}]
+set_property -dict { PACKAGE_PIN A10 IOSTANDARD LVCMOS33 } [get_ports {rgb0[2]}]
+set_property -dict { PACKAGE_PIN A11 IOSTANDARD LVCMOS33 } [get_ports {rgb1[0]}]
+set_property -dict { PACKAGE_PIN C10 IOSTANDARD LVCMOS33 } [get_ports {rgb1[1]}]
+set_property -dict { PACKAGE_PIN B11 IOSTANDARD LVCMOS33 } [get_ports {rgb1[2]}]
+
 
 
 #HDMI Signals

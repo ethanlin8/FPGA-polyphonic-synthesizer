@@ -9,10 +9,12 @@ module poly_synth_core (
     input  logic [31:0]  adsr_config,
     input  logic [1:0]   wave_sel,
     input logic         echo_en,
+    input logic [7:0]   master_vol,
     output logic [7:0]   voice_idle,
     output logic [7:0]   scope_sample,
     output logic         scope_sample_tick,
     output logic [47:0]  spec_band,
+    output logic [7:0]   audio_peak_level,
     output logic         audio_out
 );
 
@@ -71,6 +73,18 @@ module poly_synth_core (
     logic signed [15:0] dac_sample;
     logic signed [15:0] audio_sample;
     logic signed [15:0] audio_sample_reg;
+    logic volume_busy;
+    logic volume_sign;
+    logic [2:0] volume_bit;
+    logic [7:0] volume_multiplier;
+    logic [23:0] volume_addend;
+    logic [23:0] volume_accumulator;
+    logic [23:0] volume_accumulator_next;
+    logic signed [15:0] volume_sample_capture;
+    logic volume_sample_pending;
+    logic [15:0] volume_input_magnitude;
+    logic [15:0] peak_magnitude_reg;
+    logic peak_magnitude_pending;
     (* ram_style = "block" *) logic signed [15:0] echo_ram [0:4095];
     logic [11:0] echo_ptr;
     logic [11:0] echo_clear_ptr;
@@ -606,6 +620,12 @@ module poly_synth_core (
     always_comb begin
         for (int band = 0; band < 8; band++)
             spec_band[band*6 +: 6] = spec_level[band];
+        volume_accumulator_next = volume_accumulator +
+                                  (volume_multiplier[0] ?
+                                   volume_addend : 24'd0);
+        volume_input_magnitude = volume_sample_capture[15] ?
+                                 (~volume_sample_capture + 16'd1) :
+                                 volume_sample_capture;
         echo_feedback_term = echo_feedback_attenuate(echo_read_data);
         echo_wet_term = echo_wet_attenuate(echo_read_data);
         echo_feedback_sum = $signed({{2{echo_pending_mixed[15]}},
@@ -1014,11 +1034,58 @@ module poly_synth_core (
             mix_scaled_reg <= 0;
             audio_sample_reg <= 0;
             x_clamped <= 16'd32768;
+            volume_busy <= 0;
+            volume_sign <= 0;
+            volume_bit <= 0;
+            volume_multiplier <= 0;
+            volume_addend <= 0;
+            volume_accumulator <= 0;
+            volume_sample_capture <= 0;
+            volume_sample_pending <= 0;
+            peak_magnitude_reg <= 0;
+            peak_magnitude_pending <= 0;
+            audio_peak_level <= 0;
         end else begin
             clipped_sample <= clipped_next;
             mix_scaled_reg <= mix_scaled_next;
-            audio_sample_reg <= audio_sample;
             x_clamped <= x_clamped_next;
+            volume_sample_pending <= envelope_sample_tick;
+            peak_magnitude_pending <= volume_sample_pending;
+            if (envelope_sample_tick)
+                volume_sample_capture <= audio_sample;
+            if (volume_sample_pending) begin
+                peak_magnitude_reg <= volume_input_magnitude;
+            end
+            if (peak_magnitude_pending) begin
+                if (peak_magnitude_reg >= 16'd24576)
+                    audio_peak_level <= 8'd192;
+                else
+                    audio_peak_level <= {1'b0, peak_magnitude_reg[14:7]};
+            end
+            if (!volume_busy && volume_sample_pending) begin
+                volume_busy <= 1;
+                volume_sign <= volume_sample_capture[15];
+                volume_bit <= 0;
+                volume_multiplier <= master_vol;
+                volume_addend <= {8'd0, volume_input_magnitude};
+                volume_accumulator <= volume_sample_capture[15] ?
+                                      24'd255 : 24'd0;
+            end else if (volume_busy) begin
+                volume_accumulator <= volume_accumulator_next;
+                volume_multiplier <= {1'b0, volume_multiplier[7:1]};
+                volume_addend <= volume_addend << 1;
+                if (volume_bit == 3'd7) begin
+                    volume_busy <= 0;
+                    if (volume_sign)
+                        audio_sample_reg <=
+                            -$signed(volume_accumulator_next[23:8]);
+                    else
+                        audio_sample_reg <=
+                            $signed(volume_accumulator_next[23:8]);
+                end else begin
+                    volume_bit <= volume_bit + 1'b1;
+                end
+            end
         end
     end
 

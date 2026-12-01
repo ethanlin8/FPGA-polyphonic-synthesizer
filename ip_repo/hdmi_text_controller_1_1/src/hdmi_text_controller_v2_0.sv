@@ -23,6 +23,12 @@ module hdmi_text_controller_v2_0 #
     output logic [2:0] hdmi_tx_n,
     output logic [2:0] hdmi_tx_p,
     output logic audio_out,
+    output logic [7:0] hex_segA,
+    output logic [3:0] hex_gridA,
+    output logic [7:0] hex_segB,
+    output logic [3:0] hex_gridB,
+    output logic [2:0] rgb0,
+    output logic [2:0] rgb1,
 
     // User ports ends
     // Do not modify the ports beyond this line
@@ -81,6 +87,10 @@ module hdmi_text_controller_v2_0 #
     (* ASYNC_REG = "TRUE" *) logic [1:0] effect_status_sync2;
     (* ASYNC_REG = "TRUE" *) logic [47:0] spec_band_sync1;
     (* ASYNC_REG = "TRUE" *) logic [47:0] spec_band_sync2;
+    (* ASYNC_REG = "TRUE" *) logic [7:0] master_vol_sync1;
+    (* ASYNC_REG = "TRUE" *) logic [7:0] master_vol_sync2;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] arp_mode_sync1;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] arp_mode_sync2;
     logic [87:0] display_active_keys;
     logic [255:0] tuning_words;
     logic [7:0] voice_gate;
@@ -100,6 +110,9 @@ module hdmi_text_controller_v2_0 #
     logic [1:0] engine_wave_sel;
     logic [1:0] selected_wave;
     logic [4:0] firmware_status;
+    logic [7:0] master_vol;
+    logic [1:0] arp_mode;
+    logic [7:0] arp_rate_div;
     logic sustain_pedal;
     logic [7:0] scope_sample;
     logic scope_sample_tick;
@@ -115,6 +128,7 @@ module hdmi_text_controller_v2_0 #
     logic [7:0] scope_read_sample;
     logic [7:0] scope_previous_read_sample;
     logic [47:0] analyzer_spec_band;
+    logic [7:0] audio_peak_level;
     logic [47:0] spec_band_snapshot;
     logic frame_tick;
     logic vertical_blank;
@@ -133,6 +147,66 @@ module hdmi_text_controller_v2_0 #
     logic [1:0] waterfall_read_wave;
     logic [10:0] scope_scaled_x;
     (* ram_style = "block" *) logic [1:0] waterfall_ram [0:16383];
+    logic [6:0] note_scan_index;
+    logic [87:0] note_scan_shift;
+    logic [6:0] note_scan_highest;
+    logic note_scan_any;
+    logic [6:0] highest_active_note;
+    logic highest_note_valid;
+    logic [16:0] seg_scan_divider;
+    logic [1:0] seg_scan_digit;
+    logic [8:0] led_pwm_divider;
+    logic [7:0] led_pwm_phase;
+    logic [7:0] led_r_level;
+    logic [7:0] led_g_level;
+    logic [7:0] led_b_level;
+    logic [4:0] segment_code;
+    logic segment_sharp;
+    logic [3:0] current_octave;
+
+    function automatic logic [4:0] note_letter_code(input logic [6:0] note);
+        case (note % 12)
+            0, 1: note_letter_code = 5'd11;
+            2, 3: note_letter_code = 5'd12;
+            4: note_letter_code = 5'd13;
+            5, 6: note_letter_code = 5'd14;
+            7, 8: note_letter_code = 5'd15;
+            9, 10: note_letter_code = 5'd16;
+            default: note_letter_code = 5'd17;
+        endcase
+    endfunction
+
+    function automatic logic note_is_sharp(input logic [6:0] note);
+        case (note % 12)
+            1, 3, 6, 8, 10: note_is_sharp = 1'b1;
+            default: note_is_sharp = 1'b0;
+        endcase
+    endfunction
+
+    function automatic logic [7:0] seven_segment(input logic [4:0] symbol);
+        case (symbol)
+            0: seven_segment = 8'hC0;
+            1: seven_segment = 8'hF9;
+            2: seven_segment = 8'hA4;
+            3: seven_segment = 8'hB0;
+            4: seven_segment = 8'h99;
+            5: seven_segment = 8'h92;
+            6: seven_segment = 8'h82;
+            7: seven_segment = 8'hF8;
+            8: seven_segment = 8'h80;
+            9: seven_segment = 8'h90;
+            10: seven_segment = 8'hBF;
+            11: seven_segment = 8'hC6;
+            12: seven_segment = 8'hA1;
+            13: seven_segment = 8'h86;
+            14: seven_segment = 8'h8E;
+            15: seven_segment = 8'hC2;
+            16: seven_segment = 8'h88;
+            17: seven_segment = 8'h83;
+            18: seven_segment = 8'h89;
+            default: seven_segment = 8'hFF;
+        endcase
+    endfunction
 
     initial begin
         for (integer init_idx = 0; init_idx < 16384; init_idx++)
@@ -177,6 +251,10 @@ module hdmi_text_controller_v2_0 #
             effect_status_sync2 <= 0;
             spec_band_sync1 <= 0;
             spec_band_sync2 <= 0;
+            master_vol_sync1 <= 8'd204;
+            master_vol_sync2 <= 8'd204;
+            arp_mode_sync1 <= 0;
+            arp_mode_sync2 <= 0;
             spec_band_snapshot <= 0;
             scope_valid_sync1 <= 0;
             scope_valid_sync2 <= 0;
@@ -197,11 +275,140 @@ module hdmi_text_controller_v2_0 #
             effect_status_sync2 <= effect_status_sync1;
             spec_band_sync1 <= analyzer_spec_band;
             spec_band_sync2 <= spec_band_sync1;
+            master_vol_sync1 <= master_vol;
+            master_vol_sync2 <= master_vol_sync1;
+            arp_mode_sync1 <= arp_mode;
+            arp_mode_sync2 <= arp_mode_sync1;
             if (frame_tick)
                 spec_band_snapshot <= spec_band_sync2;
             scope_valid_sync1 <= scope_valid_frame;
             scope_valid_sync2 <= scope_valid_sync1;
         end
+    end
+
+    always_ff @(posedge axi_aclk) begin
+            if (reset_ah) begin
+                note_scan_index <= 0;
+                note_scan_shift <= 0;
+                note_scan_highest <= 7'd21;
+                note_scan_any <= 0;
+                highest_active_note <= 7'd21;
+                highest_note_valid <= 0;
+                seg_scan_divider <= 0;
+                seg_scan_digit <= 0;
+                led_pwm_divider <= 0;
+                led_pwm_phase <= 0;
+            end else begin
+                if (note_scan_index == 7'd0) begin
+                    note_scan_shift <= {1'b0, hw_active_keys[87:1]};
+                    if (hw_active_keys[0]) begin
+                        note_scan_any <= 1;
+                        note_scan_highest <= 7'd21;
+                    end
+                end else begin
+                    note_scan_shift <= {1'b0, note_scan_shift[87:1]};
+                    if (note_scan_shift[0]) begin
+                        note_scan_any <= 1;
+                        note_scan_highest <= note_scan_index + 7'd21;
+                    end
+                end
+                if (note_scan_index == 7'd87) begin
+                    highest_note_valid <= note_scan_any ||
+                                          note_scan_shift[0];
+                    if (note_scan_shift[0])
+                        highest_active_note <= 7'd108;
+                    else if (note_scan_any)
+                        highest_active_note <= note_scan_highest;
+                    note_scan_index <= 0;
+                    note_scan_highest <= 7'd21;
+                    note_scan_any <= 0;
+                end else begin
+                    note_scan_index <= note_scan_index + 1'b1;
+                end
+
+                if (seg_scan_divider == 17'd99999) begin
+                    seg_scan_divider <= 0;
+                    seg_scan_digit <=
+                        (seg_scan_digit == 2'd2) ? 2'd0 :
+                        seg_scan_digit + 1'b1;
+                end else begin
+                    seg_scan_divider <= seg_scan_divider + 1'b1;
+                end
+
+                if (led_pwm_divider == 9'd389) begin
+                    led_pwm_divider <= 0;
+                    led_pwm_phase <= led_pwm_phase + 1'b1;
+                end else begin
+                    led_pwm_divider <= led_pwm_divider + 1'b1;
+                end
+            end
+        end
+
+    always_comb begin
+            segment_code = 5'd10;
+            segment_sharp = 0;
+            current_octave = 0;
+            if (highest_note_valid) begin
+                segment_code = note_letter_code(highest_active_note);
+                segment_sharp = note_is_sharp(highest_active_note);
+                current_octave = (highest_active_note / 12) - 1'b1;
+            end
+
+            hex_gridA = 4'b1111;
+            hex_segA = 8'hFF;
+            hex_gridB = 4'b1111;
+            hex_segB = 8'hFF;
+            case (seg_scan_digit)
+                2'd0: begin
+                    hex_gridA = 4'b1110;
+                    hex_segA = highest_note_valid ?
+                               seven_segment(segment_code) :
+                               seven_segment(5'd10);
+                end
+                2'd1: begin
+                    hex_gridA = 4'b1101;
+                    if (highest_note_valid && segment_sharp)
+                        hex_segA = seven_segment(5'd18);
+                    else if (!highest_note_valid)
+                        hex_segA = seven_segment(5'd10);
+                end
+                default: begin
+                    hex_gridA = 4'b1011;
+                    hex_segA = highest_note_valid ?
+                               seven_segment({1'b0, current_octave}) :
+                               seven_segment(5'd10);
+                end
+            endcase
+
+            case (selected_wave)
+                2'd0: begin
+                    led_r_level = 0;
+                    led_g_level = audio_peak_level;
+                    led_b_level = audio_peak_level;
+                end
+                2'd1: begin
+                    led_r_level = audio_peak_level;
+                    led_g_level = 0;
+                    led_b_level = audio_peak_level;
+                end
+                2'd2: begin
+                    led_r_level = 0;
+                    led_g_level = audio_peak_level;
+                    led_b_level = 0;
+                end
+                default: begin
+                    led_r_level = audio_peak_level;
+                    led_g_level = audio_peak_level >> 1;
+                    led_b_level = 0;
+                end
+            endcase
+
+            rgb0[0] = (led_pwm_phase < led_r_level);
+            rgb0[1] = (led_pwm_phase < led_g_level);
+            rgb0[2] = (led_pwm_phase < led_b_level);
+            rgb1[0] = (led_pwm_phase < (led_r_level >> 1));
+            rgb1[1] = (led_pwm_phase < (led_g_level >> 1));
+            rgb1[2] = (led_pwm_phase < (led_b_level >> 1));
     end
 
     always_ff @(posedge clk_25MHz) begin
@@ -343,7 +550,10 @@ hdmi_text_controller_v2_0_AXI # (
     .midi_event_valid(midi_event_valid),
     .midi_event_packet(midi_event_packet),
     .adsr_config(adsr_config),
-    .firmware_status(firmware_status)
+    .firmware_status(firmware_status),
+    .master_vol(master_vol),
+    .arp_mode(arp_mode),
+    .arp_rate_div(arp_rate_div)
 );
 
 
@@ -422,6 +632,8 @@ hdmi_text_controller_v2_0_AXI # (
         .voice_gate(voice_gate_sync2),
         .adsr_config(adsr_config_sync2),
         .firmware_status(firmware_status_sync2),
+        .master_vol(master_vol_sync2),
+        .arp_mode(arp_mode_sync2),
         .sustain_pedal(effect_status_sync2[0]),
         .echo_en(effect_status_sync2[1]),
         .Red(red),
@@ -434,6 +646,8 @@ hdmi_text_controller_v2_0_AXI # (
         .Reset(reset_ah),
         .event_valid(midi_event_valid),
         .event_packet(midi_event_packet),
+        .arp_mode(arp_mode),
+        .arp_rate_div(arp_rate_div),
         .voice_idle(voice_idle),
         .tuning_words(engine_tuning_words),
         .velocity_words(velocity_words),
@@ -456,10 +670,12 @@ hdmi_text_controller_v2_0_AXI # (
         .adsr_config(adsr_config),
         .wave_sel(selected_wave),
         .echo_en(echo_en),
+        .master_vol(master_vol),
         .voice_idle(voice_idle),
         .scope_sample(scope_sample),
         .scope_sample_tick(scope_sample_tick),
         .spec_band(analyzer_spec_band),
+        .audio_peak_level(audio_peak_level),
         .audio_out(audio_out)
     );
     

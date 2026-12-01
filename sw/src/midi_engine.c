@@ -6,16 +6,25 @@
 #define VOICE_CONTROL_OFFSET 0x28U
 #define ADSR_CONFIG_OFFSET 0x30U
 #define DISPLAY_STATUS_OFFSET 0x34U
+#define SYNTH_CONTROL_OFFSET 0x38U
 #define WAVE_OVERRIDE_ENABLE (1U << 10)
 #define ECHO_ENABLE (1U << 11)
+#define MASTER_VOLUME_DEFAULT 204U
+#define ARP_RATE_DEFAULT 12U
 
 static uint32_t midi_base_addr;
 static uint32_t control_shadow;
+static uint32_t synth_control_shadow;
+static uint8_t master_volume;
 
 void midi_engine_init(uint32_t base_addr)
 {
     midi_base_addr = base_addr;
     control_shadow = 0;
+    synth_control_shadow = (ARP_RATE_DEFAULT << 16) |
+                           MASTER_VOLUME_DEFAULT;
+    master_volume = MASTER_VOLUME_DEFAULT;
+    Xil_Out32(midi_base_addr + SYNTH_CONTROL_OFFSET, synth_control_shadow);
 }
 
 void midi_send_packet(uint8_t status, uint8_t data1, uint8_t data2)
@@ -68,6 +77,34 @@ void midi_engine_set_echo_enabled(uint8_t enabled)
     else
         control_shadow &= ~ECHO_ENABLE;
     Xil_Out32(midi_base_addr + VOICE_CONTROL_OFFSET, control_shadow);
+}
+
+void midi_engine_set_master_volume(uint8_t volume)
+{
+    master_volume = volume;
+    synth_control_shadow = (synth_control_shadow & ~0x000000FFU) | volume;
+    Xil_Out32(midi_base_addr + SYNTH_CONTROL_OFFSET, synth_control_shadow);
+}
+
+uint8_t midi_engine_get_master_volume(void)
+{
+    return master_volume;
+}
+
+void midi_engine_set_arp_mode(uint8_t mode)
+{
+    synth_control_shadow = (synth_control_shadow & ~0x00000300U) |
+                           ((uint32_t)(mode & 0x03U) << 8);
+    Xil_Out32(midi_base_addr + SYNTH_CONTROL_OFFSET, synth_control_shadow);
+}
+
+void midi_engine_set_arp_rate_div(uint8_t rate_div)
+{
+    if (rate_div == 0U)
+        rate_div = ARP_RATE_DEFAULT;
+    synth_control_shadow = (synth_control_shadow & ~0x00FF0000U) |
+                           ((uint32_t)rate_div << 16);
+    Xil_Out32(midi_base_addr + SYNTH_CONTROL_OFFSET, synth_control_shadow);
 }
 
 void midi_engine_use_midi_program(void)

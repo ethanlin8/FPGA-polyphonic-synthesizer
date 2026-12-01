@@ -35,7 +35,13 @@ module mb_usb_hdmi_top(
 
     // The mono polyphonic Sigma-Delta output is duplicated to both jack pins.
     output logic audio_l,
-    output logic audio_r
+    output logic audio_r,
+    output logic [7:0] hex_segA,
+    output logic [3:0] hex_gridA,
+    output logic [7:0] hex_segB,
+    output logic [3:0] hex_gridB,
+    output logic [2:0] rgb0,
+    output logic [2:0] rgb1
 );
 
     logic reset_ah;
@@ -61,7 +67,13 @@ module mb_usb_hdmi_top(
         .HDMI_0_tmds_clk_p(hdmi_tmds_clk_p),
         .HDMI_0_tmds_data_n(hdmi_tmds_data_n),
         .HDMI_0_tmds_data_p(hdmi_tmds_data_p),
-        .audio_out_0(audio_pwm)
+        .audio_out_0(audio_pwm),
+        .hex_segA(hex_segA),
+        .hex_gridA(hex_gridA),
+        .hex_segB(hex_segB),
+        .hex_gridB(hex_gridB),
+        .rgb0(rgb0),
+        .rgb1(rgb1)
     );
 
     assign audio_l = audio_pwm;

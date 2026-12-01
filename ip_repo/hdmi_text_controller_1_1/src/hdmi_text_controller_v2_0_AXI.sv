@@ -53,6 +53,9 @@ module hdmi_text_controller_v2_0_AXI #
     output logic [23:0] midi_event_packet,
     output logic [31:0] adsr_config,
     output logic [4:0] firmware_status,
+    output logic [7:0] master_vol,
+    output logic [1:0] arp_mode,
+    output logic [7:0] arp_rate_div,
     // User ports ends
 
     // Global Clock Signal
@@ -147,7 +150,7 @@ logic	 aw_en;
 logic    [OPT_MEM_ADDR_BITS-1:0] addra;
 logic    [C_S_AXI_DATA_WIDTH-1:0] douta;
 logic    [(C_S_AXI_DATA_WIDTH/8)-1:0] wea;
-logic [31:0] slv_regs [0:13];
+logic [31:0] slv_regs [0:14];
 logic [OPT_MEM_ADDR_BITS:0] axi_write_word_addr;
 
 assign active_keys = {slv_regs[1], slv_regs[0]};
@@ -159,6 +162,9 @@ assign wave_override_enable = slv_regs[10][10];
 assign echo_en = slv_regs[10][11];
 assign adsr_config = slv_regs[12];
 assign firmware_status = slv_regs[13][4:0];
+assign master_vol = slv_regs[14][7:0];
+assign arp_mode = slv_regs[14][9:8];
+assign arp_rate_div = slv_regs[14][23:16];
 assign midi_event_valid = slv_reg_wren && (axi_write_word_addr == 11) &&
                           (S_AXI_WSTRB[2:0] == 3'b111);
 assign midi_event_packet = S_AXI_WDATA[23:0];
@@ -288,12 +294,13 @@ end
 always_ff @(posedge S_AXI_ACLK)
 begin
     if (S_AXI_ARESETN == 1'b0) begin
-        for (int reg_index = 0; reg_index < 14; reg_index = reg_index + 1)
+        for (int reg_index = 0; reg_index < 15; reg_index = reg_index + 1)
             slv_regs[reg_index] <= '0;
         // Attack is in milliseconds; decay and release are in 10 ms units.
         // This default is 4 ms attack, 180 ms decay, 60% sustain, 400 ms release.
         slv_regs[12] <= 32'h28991204;
-    end else if (slv_reg_wren && (axi_write_word_addr < 14)) begin
+        slv_regs[14] <= 32'h000C00CC;
+    end else if (slv_reg_wren && (axi_write_word_addr < 15)) begin
         for (int reg_byte = 0; reg_byte < C_S_AXI_DATA_WIDTH/8; reg_byte = reg_byte + 1) begin
             if (S_AXI_WSTRB[reg_byte])
                 slv_regs[axi_write_word_addr[3:0]][(reg_byte*8) +: 8]
@@ -425,7 +432,7 @@ logic [31:0] frame_counter;
 always_comb
 begin
       // Address decoding for reading registers
-     if (axi_read_word_addr < 14)
+     if (axi_read_word_addr < 15)
         bram_data_out = slv_regs[axi_read_word_addr[3:0]];
      else if (axi_read_word_addr >= PALETTE_ADDR && axi_read_word_addr <= PALETTE_ADDR + 12'h007)
         bram_data_out = palette_regs[axi_read_word_addr[2:0]];
@@ -492,7 +499,7 @@ begin
 end
 
 assign addra = slv_reg_wren ? axi_write_word_addr : axi_read_word_addr;
-assign wea = (slv_reg_wren && (axi_write_word_addr >= 13) &&
+assign wea = (slv_reg_wren && (axi_write_word_addr >= 15) &&
               (axi_write_word_addr < NUM_WORDS)) ? S_AXI_WSTRB : 4'b0000;
 
 logic [10:0] bram_addr_offset;

@@ -71,6 +71,7 @@ static uint8_t previous_usb_notes[6] = {
 static uint8_t previous_keycodes[6];
 static uint8_t keyboard_echo_enabled;
 static uint8_t virtual_sustain_enabled;
+static uint8_t current_arp_mode;
 static uint8_t previous_octave_down;
 static uint8_t previous_octave_up;
 static uint8_t previous_key_1;
@@ -352,8 +353,16 @@ static void parse_midi_byte(uint8_t byte)
     } else if (message == 0xB0U) {
         if (midi_data1 == 120U || midi_data1 == 123U)
             midi_all_notes_off();
-        else
+        else if (midi_data1 == 7U) {
+            uint16_t volume = (uint16_t)(byte & 0x7FU);
+            midi_engine_set_master_volume(
+                (uint8_t)((volume * 255U + 63U) / 127U));
+        } else if (midi_data1 == 14U) {
+            current_arp_mode = (byte & 0x7FU) >> 5;
+            midi_engine_set_arp_mode(current_arp_mode);
+        } else {
             midi_send_packet(status, midi_data1, byte & 0x7FU);
+        }
     } else if (message == 0xE0U) {
         midi_pitch_bend((uint16_t)(((byte & 0x7FU) << 7) | midi_data1));
     }
@@ -439,9 +448,28 @@ static void service_keyboard_controls(const BOOT_KBD_REPORT *report)
                              virtual_sustain_enabled ? 127U : 0U);
             xil_printf("Sustain pedal: %s\r\n",
                        virtual_sustain_enabled ? "on" : "off");
+        } else if (keycode == 0x2BU && !down) {
+            current_arp_mode = (current_arp_mode + 1U) & 0x03U;
+            midi_engine_set_arp_mode(current_arp_mode);
+            xil_printf("Arpeggiator: %s\r\n",
+                       current_arp_mode == 0U ? "off" :
+                       current_arp_mode == 1U ? "up" :
+                       current_arp_mode == 2U ? "down" : "up-down");
         } else if (keycode == 0x2DU && !down) {
-            toggle_loop_recording();
+            uint8_t volume = midi_engine_get_master_volume();
+            volume = (volume > 15U) ? (uint8_t)(volume - 15U) : 0U;
+            midi_engine_set_master_volume(volume);
+            xil_printf("Master volume: %u\r\n", volume);
         } else if (keycode == 0x2EU && !down) {
+            uint16_t volume =
+                (uint16_t)midi_engine_get_master_volume() + 15U;
+            if (volume > 255U)
+                volume = 255U;
+            midi_engine_set_master_volume((uint8_t)volume);
+            xil_printf("Master volume: %u\r\n", (unsigned int)volume);
+        } else if (keycode == 0x42U && !down) {
+            toggle_loop_recording();
+        } else if (keycode == 0x43U && !down) {
             toggle_loop_playback();
         } else if (keycode == 0x2AU && !down) {
             virtual_sustain_enabled = 0;
@@ -488,8 +516,11 @@ int midpoint_demo_main(void)
     midi_engine_set_waveform(3U);
     midi_engine_set_adsr_config(MIDI_ADSR_PIANO_CONFIG);
     midi_engine_set_echo_enabled(0U);
+    midi_engine_set_arp_mode(0U);
+    midi_engine_set_arp_rate_div(12U);
     keyboard_echo_enabled = 0;
     virtual_sustain_enabled = 0;
+    current_arp_mode = 0;
     midi_engine_set_display_status(2U, 0U);
     last_display_status = 2U;
     xil_printf("Waveform: Acoustic Piano\r\n");
