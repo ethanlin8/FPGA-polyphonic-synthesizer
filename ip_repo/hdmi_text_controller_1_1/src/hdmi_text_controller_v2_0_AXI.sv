@@ -297,9 +297,9 @@ begin
         for (int reg_index = 0; reg_index < 15; reg_index = reg_index + 1)
             slv_regs[reg_index] <= '0;
         // Attack is in milliseconds; decay and release are in 10 ms units.
-        // This default is 4 ms attack, 180 ms decay, 60% sustain, 400 ms release.
-        slv_regs[12] <= 32'h28991204;
-        slv_regs[14] <= 32'h000C00CC;
+        // This default is 4 ms attack, 180 ms decay, 60% sustain, 200 ms release.
+        slv_regs[12] <= 32'h14991204;
+        slv_regs[14] <= 32'h000C00B8;
     end else if (slv_reg_wren && (axi_write_word_addr < 15)) begin
         for (int reg_byte = 0; reg_byte < C_S_AXI_DATA_WIDTH/8; reg_byte = reg_byte + 1) begin
             if (S_AXI_WSTRB[reg_byte])

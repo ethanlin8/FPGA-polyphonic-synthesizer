@@ -8,6 +8,7 @@ module midi_synth_engine (
     input  logic [7:0]   voice_idle,
     output logic [255:0] tuning_words,
     output logic [55:0]  velocity_words,
+    output logic [55:0]  voice_notes,
     output logic [7:0]   voice_gate,
     output logic [7:0]   voice_sustained,
     output logic         voice_clear,
@@ -311,11 +312,14 @@ module midi_synth_engine (
         pitch_factor = 17'd65536 + pitch_delta;
         tuning_words = '0;
         velocity_words = '0;
+        voice_notes = '0;
         voice_gate = (voice_key_down | voice_sustained) & ~voice_gate_retrigger;
         hw_active_keys = '0;
         for (int i = 0; i < 8; i++) begin
             tuning_words[i*32 +: 32] = tuning_word_reg[i];
             velocity_words[i*7 +: 7] = voice_velocity[i];
+            voice_notes[i*7 +: 7] =
+                voice_assigned[i] ? voice_note[i] : 7'd0;
             if (arp_mode == 2'b00 && voice_gate[i] && !voice_sustained[i] &&
                 voice_note[i] >= 7'd21 &&
                 voice_note[i] <= 7'd108)

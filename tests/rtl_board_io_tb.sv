@@ -56,7 +56,7 @@ module rtl_board_io_tb;
         reset_n = 1'b1;
         repeat (2) @(posedge clk);
         #1;
-        if (dut.master_vol !== 8'd204 || dut.arp_mode !== 2'b00 ||
+        if (dut.master_vol !== 8'd184 || dut.arp_mode !== 2'b00 ||
             dut.arp_rate_div !== 8'd12)
             $fatal(1, "Synth control register reset defaults are incorrect");
 

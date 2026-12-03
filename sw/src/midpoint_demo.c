@@ -77,9 +77,8 @@ static uint8_t previous_octave_up;
 static uint8_t previous_key_1;
 static uint8_t previous_key_2;
 static uint8_t previous_key_3;
-static uint8_t previous_key_minus;
-static uint8_t previous_key_equal;
 static uint8_t previous_backspace;
+static uint8_t adsr_stage;
 
 static uint32_t now_ms(void)
 {
@@ -112,8 +111,8 @@ static void update_display_status(unsigned int octave_base)
     else if (loop_playing)
         mode = 3U;
 
-    octave_index = (octave_base >= 36U) ?
-                   (uint8_t)((octave_base - 36U) / 12U) : 0U;
+    octave_index = (octave_base >= 12U) ?
+                   (uint8_t)((octave_base - 12U) / 12U) : 0U;
     status = (uint8_t)((mode << 3) | (octave_index & 0x07U));
     if (status != last_display_status) {
         midi_engine_set_display_status(octave_index, mode);
@@ -164,6 +163,42 @@ static uint8_t note_in_list(const uint8_t notes[6], uint8_t note)
             return 1U;
     }
     return 0U;
+}
+
+static void set_adsr_stage_value(uint8_t stage, uint8_t value)
+{
+    uint32_t config = midi_engine_get_adsr_config();
+    if (stage == 0U)
+        config = (config & 0xFFFFFF00U) | value;
+    else if (stage == 1U)
+        config = (config & 0xFFFF00FFU) | ((uint32_t)value << 8);
+    else if (stage == 2U)
+        config = (config & 0xFF00FFFFU) | ((uint32_t)value << 16);
+    else
+        config = (config & 0x00FFFFFFU) | ((uint32_t)value << 24);
+    midi_engine_set_adsr_config(config);
+}
+
+static uint8_t get_adsr_stage_value(uint8_t stage)
+{
+    uint32_t config = midi_engine_get_adsr_config();
+    if (stage == 0U)
+        return (uint8_t)(config & 0xFFU);
+    if (stage == 1U)
+        return (uint8_t)((config >> 8) & 0xFFU);
+    if (stage == 2U)
+        return (uint8_t)((config >> 16) & 0xFFU);
+    return (uint8_t)((config >> 24) & 0xFFU);
+}
+
+static void adjust_live_adsr(int delta)
+{
+    int value = (int)get_adsr_stage_value(adsr_stage) + delta;
+    if (value < 0)
+        value = 0;
+    if (value > 255)
+        value = 255;
+    set_adsr_stage_value(adsr_stage, (uint8_t)value);
 }
 
 static void record_note_event(uint8_t status, uint8_t note, uint8_t velocity)
@@ -221,15 +256,15 @@ static void collect_usb_notes(const BOOT_KBD_REPORT *report,
 {
     unsigned int i;
     int note_offset;
-    unsigned int note;
+    int midi_note;
 
     for (i = 0; i < 6U; ++i) {
         notes[i] = NO_NOTE;
         note_offset = keycode_to_note_offset(report->keycode[i]);
         if (note_offset >= 0) {
-            note = octave_base + (unsigned int)note_offset;
-            if (note >= 21U && note <= 108U)
-                notes[i] = (uint8_t)note;
+            midi_note = (int)octave_base + note_offset;
+            if (midi_note >= 21 && midi_note <= 108)
+                notes[i] = (uint8_t)midi_note;
         }
     }
 }
@@ -360,6 +395,22 @@ static void parse_midi_byte(uint8_t byte)
         } else if (midi_data1 == 14U) {
             current_arp_mode = (byte & 0x7FU) >> 5;
             midi_engine_set_arp_mode(current_arp_mode);
+        } else if (midi_data1 == 73U) {
+            uint8_t attack =
+                (uint8_t)(((uint16_t)(byte & 0x7FU) * 255U + 63U) / 127U);
+            set_adsr_stage_value(0U, attack);
+        } else if (midi_data1 == 75U) {
+            uint8_t decay =
+                (uint8_t)(((uint16_t)(byte & 0x7FU) * 255U + 63U) / 127U);
+            set_adsr_stage_value(1U, decay);
+        } else if (midi_data1 == 79U) {
+            uint8_t sustain =
+                (uint8_t)(((uint16_t)(byte & 0x7FU) * 255U + 63U) / 127U);
+            set_adsr_stage_value(2U, sustain);
+        } else if (midi_data1 == 72U) {
+            uint8_t release =
+                (uint8_t)(((uint16_t)(byte & 0x7FU) * 255U + 63U) / 127U);
+            set_adsr_stage_value(3U, release);
         } else {
             midi_send_packet(status, midi_data1, byte & 0x7FU);
         }
@@ -455,12 +506,22 @@ static void service_keyboard_controls(const BOOT_KBD_REPORT *report)
                        current_arp_mode == 0U ? "off" :
                        current_arp_mode == 1U ? "up" :
                        current_arp_mode == 2U ? "down" : "up-down");
+        } else if (keycode == 0x35U && !down) {
+            adsr_stage = (adsr_stage + 1U) & 0x03U;
+            xil_printf("ADSR edit: %c\r\n",
+                       adsr_stage == 0U ? 'A' :
+                       adsr_stage == 1U ? 'D' :
+                       adsr_stage == 2U ? 'S' : 'R');
         } else if (keycode == 0x2DU && !down) {
+            adjust_live_adsr(-6);
+        } else if (keycode == 0x2EU && !down) {
+            adjust_live_adsr(6);
+        } else if (keycode == 0x44U && !down) {
             uint8_t volume = midi_engine_get_master_volume();
             volume = (volume > 15U) ? (uint8_t)(volume - 15U) : 0U;
             midi_engine_set_master_volume(volume);
             xil_printf("Master volume: %u\r\n", volume);
-        } else if (keycode == 0x2EU && !down) {
+        } else if (keycode == 0x45U && !down) {
             uint16_t volume =
                 (uint16_t)midi_engine_get_master_volume() + 15U;
             if (volume > 255U)
@@ -521,6 +582,7 @@ int midpoint_demo_main(void)
     keyboard_echo_enabled = 0;
     virtual_sustain_enabled = 0;
     current_arp_mode = 0;
+    adsr_stage = 0U;
     midi_engine_set_display_status(2U, 0U);
     last_display_status = 2U;
     xil_printf("Waveform: Acoustic Piano\r\n");
@@ -563,7 +625,7 @@ int midpoint_demo_main(void)
                     if (report.keycode[i] == 0x30U)
                         octave_up_now = 1;
                 }
-                if (octave_down_now && !previous_octave_down && octave_base >= 48U)
+                if (octave_down_now && !previous_octave_down && octave_base >= 24U)
                     octave_base -= 12U;
                 if (octave_up_now && !previous_octave_up && octave_base < 96U)
                     octave_base += 12U;

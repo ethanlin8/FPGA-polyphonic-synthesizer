@@ -63,9 +63,10 @@ module piano_mapper (
     logic [6:0] waterfall_key_q;
     logic [6:0] waterfall_white_key_q;
     logic [2:0] spectrum_index;
+    logic [2:0] spectrum_column;
     logic [5:0] spectrum_level;
     logic [5:0] spectrum_peak;
-    logic [5:0] spectrum_segment;
+    logic [6:0] spectrum_segment;
     logic [9:0] spectrum_bar_top;
     logic [9:0] spectrum_peak_top;
     logic [5:0] peak_hold [0:7];
@@ -387,19 +388,24 @@ module piano_mapper (
         text_row = 3'd0;
         text_character = 8'd0;
         spectrum_index = 0;
+        spectrum_column = 0;
         for (int band = 0; band < 8; band++) begin
             if ((DrawX >= (10'd424 + band*24)) &&
-                (DrawX < (10'd448 + band*24)))
-                spectrum_index = band[2:0];
+                (DrawX < (10'd448 + band*24))) begin
+                spectrum_column = band[2:0];
+                spectrum_index = 7 - band[2:0];
+            end
         end
         spectrum_level = spec_band[spectrum_index*6 +: 6];
         spectrum_peak = peak_hold[spectrum_index];
         spectrum_segment = (DrawY < 10'd215) ?
-                           ((10'd215 - DrawY) >> 1) : 6'd0;
+                           ((10'd215 - DrawY) >> 1) : 7'd0;
         spectrum_bar_top = 10'd215 -
-                           ({4'b0, spectrum_level} << 1);
+                           (({4'b0, spectrum_level} << 1) +
+                            ({4'b0, spectrum_level} >> 2));
         spectrum_peak_top = 10'd215 -
-                            ({4'b0, spectrum_peak} << 1);
+                            (({4'b0, spectrum_peak} << 1) +
+                             ({4'b0, spectrum_peak} >> 2));
 
         if (DrawY < 10'd64) begin
             if ((DrawY >= 10'd12) && (DrawY < 10'd18) &&
@@ -454,7 +460,7 @@ module piano_mapper (
                     2: text_character = "T";
                     3: text_character = 8'h20;
                     4: text_character = "C";
-                    5: text_character = 8'd50 + firmware_status[2:0];
+                    5: text_character = 8'd48 + firmware_status[2:0];
                     default: text_character = 0;
                 endcase
             end else if ((DrawY >= 10'd12) && (DrawY < 10'd18) &&
@@ -608,23 +614,23 @@ module piano_mapper (
                 (DrawY == 10'd72) || (DrawY == 10'd223) ||
                 (DrawY == 10'd215))
                 {Red, Green, Blue} = 12'h174;
-            else if ((DrawX >= (10'd428 + spectrum_index*24)) &&
-                     (DrawX < (10'd444 + spectrum_index*24)) &&
+            else if ((DrawX >= (10'd428 + spectrum_column*24)) &&
+                     (DrawX < (10'd444 + spectrum_column*24)) &&
                      (spectrum_level != 0) &&
                      (spectrum_peak != 0) &&
                      (DrawY >= spectrum_peak_top) &&
                      (DrawY < (spectrum_peak_top + 10'd2)))
                 {Red, Green, Blue} = 12'hFF8;
-            else if ((DrawX >= (10'd428 + spectrum_index*24)) &&
-                     (DrawX < (10'd444 + spectrum_index*24)) &&
+            else if ((DrawX >= (10'd428 + spectrum_column*24)) &&
+                     (DrawX < (10'd444 + spectrum_column*24)) &&
                      (spectrum_level != 0) &&
                      (DrawY >= spectrum_bar_top) &&
                      (DrawY < 10'd215)) begin
                 if (DrawY[2:0] == 3'd7)
                     {Red, Green, Blue} = 12'h031;
-                else if (spectrum_segment >= 6'd48)
+                else if (spectrum_segment >= 7'd54)
                     {Red, Green, Blue} = 12'hFC0;
-                else if (spectrum_segment >= 6'd24)
+                else if (spectrum_segment >= 7'd27)
                     {Red, Green, Blue} = 12'h4F8;
                 else
                     {Red, Green, Blue} = 12'h2CF;

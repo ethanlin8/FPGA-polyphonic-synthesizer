@@ -17,6 +17,9 @@ call "%VIVADO_BIN%\xvlog.bat" -sv ^
     "%REPO%\ip_repo\hdmi_text_controller_1_1\src\vga_controller.sv" ^
     "%REPO%\ip_repo\hdmi_text_controller_1_1\src\hdmi_text_controller_v2_0.sv" ^
     "%REPO%\tests\rtl_visual_regression_tb.sv" ^
+    "%REPO%\tests\spectrum_orientation_tb.sv" ^
+    "%REPO%\tests\audio_profile_regression_tb.sv" ^
+    "%REPO%\tests\mixer_attack_regression_tb.sv" ^
     "%REPO%\tests\rtl_board_io_tb.sv"
 if errorlevel 1 goto failed
 
@@ -28,6 +31,42 @@ if errorlevel 1 goto failed
 findstr /c:"Fatal:" "%TEMP%\xsim.log" >nul
 if not errorlevel 1 (
     echo ERROR: RTL visual regression reported a fatal assertion.
+    set "RESULT=1"
+    goto failed
+)
+
+call "%VIVADO_BIN%\xelab.bat" -timescale 1ns/1ps spectrum_orientation_tb ^
+    -s spectrum_orientation
+if errorlevel 1 goto failed
+call "%VIVADO_BIN%\xsim.bat" spectrum_orientation -runall
+if errorlevel 1 goto failed
+findstr /c:"Fatal:" "%TEMP%\xsim.log" >nul
+if not errorlevel 1 (
+    echo ERROR: Spectrum orientation regression reported a fatal assertion.
+    set "RESULT=1"
+    goto failed
+)
+
+call "%VIVADO_BIN%\xelab.bat" -timescale 1ns/1ps audio_profile_regression_tb ^
+    -s audio_profile_regression
+if errorlevel 1 goto failed
+call "%VIVADO_BIN%\xsim.bat" audio_profile_regression -runall
+if errorlevel 1 goto failed
+findstr /c:"Fatal:" "%TEMP%\xsim.log" >nul
+if not errorlevel 1 (
+    echo ERROR: Audio profile regression reported a fatal assertion.
+    set "RESULT=1"
+    goto failed
+)
+
+call "%VIVADO_BIN%\xelab.bat" -timescale 1ns/1ps mixer_attack_regression_tb ^
+    -s mixer_attack_regression
+if errorlevel 1 goto failed
+call "%VIVADO_BIN%\xsim.bat" mixer_attack_regression -runall
+if errorlevel 1 goto failed
+findstr /c:"Fatal:" "%TEMP%\xsim.log" >nul
+if not errorlevel 1 (
+    echo ERROR: Mixer/attack regression reported a fatal assertion.
     set "RESULT=1"
     goto failed
 )

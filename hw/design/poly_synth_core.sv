@@ -2,6 +2,7 @@ module poly_synth_core (
     input  logic         Clk,
     input  logic         Reset,
     input  logic [255:0] tuning_words,
+    input  logic [55:0]  voice_notes,
     input  logic [7:0]   voice_gate,
     input  logic [7:0]   voice_sustained,
     input  logic [55:0]  velocity_words,
@@ -30,26 +31,35 @@ module poly_synth_core (
     logic signed [15:0] piano_harmonic2_sample [0:7];
     logic signed [15:0] piano_harmonic3_sample [0:7];
     logic signed [17:0] piano_partial_sum [0:7];
-    logic [1:0] piano_calc_stage [0:7];
+    logic signed [17:0] piano_norm_intermediate [0:7];
+    logic [2:0] piano_calc_stage [0:7];
     logic [7:0] piano_calc_active;
     logic [6:0] voice_velocity_reg [0:7];
+    logic [7:0] voice_entry_accent;
+    logic [7:0] voice_entry_accent_reg;
+    logic [7:0] voice_entry_accent_delay;
     logic [15:0] envelope_sample_reg [0:7];
     logic [15:0] envelope_level [0:7];
     logic signed [23:0] voice_velocity_product [0:7];
     logic [15:0] stage1_envelope [0:7];
     logic signed [40:0] voice_env_product [0:7];
+    logic signed [23:0] voice_scaled_base [0:7];
     logic [2:0] envelope_state [0:7];
-    logic [16:0] envelope_elapsed [0:7];
+    logic [17:0] envelope_elapsed [0:7];
     logic [15:0] envelope_fraction [0:7];
     logic [31:0] envelope_step_q16 [0:7];
+    logic piano_track_latch [0:7];
+    logic [6:0] piano_note_latch [0:7];
     logic [31:0] step_dividend [0:7];
     logic [31:0] step_div_quotient [0:7];
-    logic [16:0] step_divisor [0:7];
-    logic [17:0] step_div_remainder [0:7];
+    logic [17:0] step_divisor [0:7];
+    logic [18:0] step_div_remainder [0:7];
     logic [5:0] step_div_remaining [0:7];
     logic [7:0] step_div_active;
     logic [31:0] step_div_quotient_next [0:7];
-    logic [17:0] step_div_remainder_next [0:7];
+    logic [18:0] step_div_remainder_next [0:7];
+    logic [17:0] voice_decay_duration [0:7];
+    logic [17:0] voice_release_duration [0:7];
     logic [16:0] envelope_fraction_add [0:7];
     logic [16:0] envelope_fraction_sub [0:7];
     logic [31:0] sustain_bleed_step [0:7];
@@ -58,13 +68,17 @@ module poly_synth_core (
     logic [7:0] voice_running;
     logic envelope_sample_tick;
     logic [10:0] envelope_clock_divider;
+    logic [3:0] active_voice_count;
+    logic [3:0] active_voice_count_next;
     logic signed [23:0] voice_scaled [0:7];
     logic signed [23:0] voice_scaled_next [0:7];
+    logic signed [23:0] voice_mix_contribution [0:7];
     logic signed [24:0] pair_sum [0:3];
     logic signed [24:0] pair_sum_next [0:3];
     logic signed [25:0] quad_sum [0:1];
     logic signed [25:0] quad_sum_next [0:1];
     logic signed [26:0] mix_sum_next;
+    logic signed [26:0] mix_attenuated_next;
     logic signed [24:0] mix_scaled_next;
     logic signed [24:0] mix_scaled_reg;
     logic signed [24:0] mix_limited_next;
@@ -80,6 +94,7 @@ module poly_synth_core (
     logic [23:0] volume_addend;
     logic [23:0] volume_accumulator;
     logic [23:0] volume_accumulator_next;
+    logic [15:0] volume_result_magnitude;
     logic signed [15:0] volume_sample_capture;
     logic volume_sample_pending;
     logic [15:0] volume_input_magnitude;
@@ -148,6 +163,9 @@ module poly_synth_core (
     logic [16:0] spec_band_magnitude;
     logic [16:0] spec_band_abs_next;
     logic [5:0] spec_band_height_next;
+    logic [7:0] spec_band_base_height;
+    logic [7:0] spec_band_gain_value;
+    logic [7:0] spec_band_gain_reg;
     logic [17:0] spec_decay_counter;
 
     localparam logic [2:0] ENV_IDLE = 3'd0;
@@ -514,14 +532,52 @@ module poly_synth_core (
                          lp_state[spec_band_index + 1'b1]});
         spec_band_abs_next = spec_band_delta[16] ?
                              -spec_band_delta : spec_band_delta;
-        if (spec_band_magnitude >= 17'd8064)
+        spec_band_base_height = {2'b00, spec_band_magnitude[13:8]};
+        if (active_voice_count >= 4'd2) begin
+            if (spec_band_magnitude >= 17'd4032)
+                spec_band_gain_value = 8'd63;
+            else
+                spec_band_gain_value =
+                    {2'b00, spec_band_magnitude[11:6]};
+        end else if (spec_band_magnitude >= 17'd16128) begin
+            spec_band_gain_value = 8'd63;
+        end else if (spec_band_index == 3'd0) begin
+            spec_band_gain_value = spec_band_base_height +
+                                   (spec_band_base_height >> 2) +
+                                   (spec_band_base_height >> 4);
+        end else begin
+            spec_band_gain_value = spec_band_base_height +
+                                   (spec_band_base_height >> 4);
+        end
+        if (spec_band_gain_reg >= 8'd63)
             spec_band_height_next = 6'd63;
         else
-            spec_band_height_next = spec_band_magnitude[12:7];
+            spec_band_height_next = spec_band_gain_reg[5:0];
 
         for (int voice = 0; voice < 8; voice++) begin
             voice_running[voice] = voice_gate[voice] ||
                                    (envelope_state[voice] != ENV_IDLE);
+            voice_decay_duration[voice] = {1'b0, decay_samples};
+            voice_release_duration[voice] = {1'b0, release_samples};
+            if (piano_track_latch[voice] &&
+                piano_note_latch[voice] >= 7'd21 &&
+                piano_note_latch[voice] <= 7'd59) begin
+                voice_decay_duration[voice] =
+                    {1'b0, decay_samples} + ({1'b0, decay_samples} >> 1);
+                voice_release_duration[voice] =
+                    {1'b0, release_samples} + ({1'b0, release_samples} >> 1);
+            end else if (piano_track_latch[voice] &&
+                         piano_note_latch[voice] >= 7'd84 &&
+                         piano_note_latch[voice] <= 7'd108) begin
+                voice_decay_duration[voice] =
+                    {1'b0, decay_samples} -
+                    ({1'b0, decay_samples} >> 2) -
+                    ({1'b0, decay_samples} >> 4);
+                voice_release_duration[voice] =
+                    {1'b0, release_samples} -
+                    ({1'b0, release_samples} >> 2) -
+                    ({1'b0, release_samples} >> 4);
+            end
             if (piano_sustained_latch[voice]) begin
                 piano_harmonic2_sample[voice] =
                     $signed(sine_rom[piano_phase_latch[voice][30:23]]) >>> 3;
@@ -545,12 +601,14 @@ module poly_synth_core (
                 {1'b0, envelope_fraction[voice]} -
                 {1'b0, sustain_bleed_step[voice][15:0]};
             step_div_remainder_next[voice] =
-                {step_div_remainder[voice][16:0], step_dividend[voice][31]};
+                {step_div_remainder[voice][17:0], step_dividend[voice][31]};
             step_div_quotient_next[voice] =
                 {step_div_quotient[voice][30:0], 1'b0};
-            if (step_div_remainder_next[voice] >= {1'b0, step_divisor[voice]}) begin
+            if (step_div_remainder_next[voice] >=
+                {1'b0, step_divisor[voice]}) begin
                 step_div_remainder_next[voice] =
-                    step_div_remainder_next[voice] - {1'b0, step_divisor[voice]};
+                    step_div_remainder_next[voice] -
+                    {1'b0, step_divisor[voice]};
                 step_div_quotient_next[voice][0] = 1'b1;
             end
             voice_idle[voice] =
@@ -570,17 +628,36 @@ module poly_synth_core (
                 endcase
             end
 
+            voice_entry_accent[voice] =
+                voice_running[voice] &&
+                ((envelope_state[voice] == ENV_ATTACK) ||
+                 ((envelope_state[voice] == ENV_DECAY) &&
+                  (envelope_level[voice][15:14] == 2'b11)));
+            voice_mix_contribution[voice] = voice_scaled[voice] >>> 2;
             voice_env_product[voice] =
                 $signed({{17{voice_velocity_product[voice][23]}},
                          voice_velocity_product[voice]}) *
                 $signed({24'd0, 1'b0, stage1_envelope[voice]});
-            voice_scaled_next[voice] = voice_env_product[voice] >>> 23;
+            voice_scaled_base[voice] = voice_env_product[voice] >>> 23;
+            if (voice_entry_accent_delay[voice])
+                voice_scaled_next[voice] =
+                    voice_scaled_base[voice] +
+                    (voice_scaled_base[voice] >>> 1);
+            else
+                voice_scaled_next[voice] = voice_scaled_base[voice];
         end
+
+        active_voice_count_next = 4'd0;
+        for (int voice = 0; voice < 8; voice++)
+            if (voice_running[voice])
+                active_voice_count_next = active_voice_count_next + 4'd1;
 
         for (int pair = 0; pair < 4; pair++) begin
             pair_sum_next[pair] =
-                $signed({voice_scaled[pair*2][23], voice_scaled[pair*2]}) +
-                $signed({voice_scaled[pair*2+1][23], voice_scaled[pair*2+1]});
+                $signed({voice_mix_contribution[pair*2][23],
+                         voice_mix_contribution[pair*2]}) +
+                $signed({voice_mix_contribution[pair*2+1][23],
+                         voice_mix_contribution[pair*2+1]});
         end
         quad_sum_next[0] =
             $signed({pair_sum[0][24], pair_sum[0]}) +
@@ -592,22 +669,22 @@ module poly_synth_core (
             $signed({quad_sum[0][25], quad_sum[0]}) +
             $signed({quad_sum[1][25], quad_sum[1]});
 
-        mix_scaled_next = mix_sum_next >>> 2;
-        if (mix_scaled_reg > 25'sd49150 ||
-            mix_scaled_reg < -25'sd49150)
-            mix_limited_next = mix_scaled_reg >>> 2;
-        else if (mix_scaled_reg > 25'sd24575 ||
-                 mix_scaled_reg < -25'sd24576)
-            mix_limited_next = mix_scaled_reg >>> 1;
+        mix_attenuated_next = mix_sum_next >>> 1;
+        if (mix_attenuated_next > 27'sd32767)
+            mix_scaled_next = 25'sd32767;
+        else if (mix_attenuated_next < -27'sd32768)
+            mix_scaled_next = -25'sd32768;
         else
-            mix_limited_next = mix_scaled_reg;
+            mix_scaled_next = mix_attenuated_next[24:0];
+        mix_limited_next = mix_scaled_reg;
 
-        if (mix_limited_next > 25'sd524287)
-            clipped_next = 20'sh7FFFF;
-        else if (mix_limited_next < -25'sd524288)
-            clipped_next = 20'sh80000;
+        if (mix_limited_next > 25'sd32767)
+            clipped_next = 20'sd32767;
+        else if (mix_limited_next < -25'sd32768)
+            clipped_next = -20'sd32768;
         else
-            clipped_next = mix_limited_next[19:0];
+            clipped_next = {{4{mix_limited_next[15]}},
+                            mix_limited_next[15:0]};
 
         if (clipped_sample > 20'sd32767)
             dac_sample = 16'sh7FFF;
@@ -623,6 +700,7 @@ module poly_synth_core (
         volume_accumulator_next = volume_accumulator +
                                   (volume_multiplier[0] ?
                                    volume_addend : 24'd0);
+        volume_result_magnitude = volume_accumulator_next[23:8];
         volume_input_magnitude = volume_sample_capture[15] ?
                                  (~volume_sample_capture + 16'd1) :
                                  volume_sample_capture;
@@ -638,10 +716,10 @@ module poly_synth_core (
         echo_wet_sample = saturate_16(echo_wet_sum);
         audio_sample = (echo_en && echo_ready) ? echo_wet_sample : dac_sample;
         x_unsigned = $unsigned(audio_sample_reg) ^ 16'h8000;
-        if (x_unsigned < 16'd8192)
-            x_clamped_next = 16'd8192;
-        else if (x_unsigned > 16'd57343)
-            x_clamped_next = 16'd57343;
+        if (x_unsigned < 16'd6768)
+            x_clamped_next = 16'd6768;
+        else if (x_unsigned > 16'd58768)
+            x_clamped_next = 16'd58768;
         else
             x_clamped_next = x_unsigned;
 
@@ -690,6 +768,7 @@ module poly_synth_core (
             spec_band_index <= 0;
             spec_band_delta <= 0;
             spec_band_magnitude <= 0;
+            spec_band_gain_reg <= 0;
             spec_decay_counter <= 0;
             for (int band = 0; band < 8; band++) begin
                 lp_state[band] <= 0;
@@ -743,6 +822,10 @@ module poly_synth_core (
                         spec_band_magnitude <= spec_band_abs_next;
                         spec_band_phase <= 2'd2;
                     end
+                    2'd2: begin
+                        spec_band_gain_reg <= spec_band_gain_value;
+                        spec_band_phase <= 2'd3;
+                    end
                     default: begin
                         if (spec_band_height_next > spec_level[spec_band_index])
                             spec_level[spec_band_index] <=
@@ -776,6 +859,8 @@ module poly_synth_core (
                 envelope_fraction[voice] <= 0;
                 envelope_elapsed[voice] <= 0;
                 envelope_step_q16[voice] <= 0;
+                piano_track_latch[voice] <= 0;
+                piano_note_latch[voice] <= 0;
                 sustain_bleed_step[voice] <=
                     triple_step_saturated(32'h00008000);
                 step_dividend[voice] <= 0;
@@ -789,8 +874,11 @@ module poly_synth_core (
                 piano_phase_latch[voice] <= 0;
                 piano_fundamental_reg[voice] <= 0;
                 piano_partial_sum[voice] <= 0;
+                piano_norm_intermediate[voice] <= 0;
                 piano_calc_stage[voice] <= 0;
                 voice_velocity_reg[voice] <= 0;
+                voice_entry_accent_reg[voice] <= 0;
+                voice_entry_accent_delay[voice] <= 0;
                 envelope_sample_reg[voice] <= 0;
                 voice_velocity_product[voice] <= 0;
                 stage1_envelope[voice] <= 0;
@@ -832,11 +920,19 @@ module poly_synth_core (
                             piano_partial_sum[voice] <=
                                 piano_partial_sum[voice] +
                                 piano_harmonic3_sample[voice];
-                            piano_calc_stage[voice] <= 2'd3;
+                            piano_calc_stage[voice] <= 3'd3;
+                        end
+                        3'd3: begin
+                            piano_norm_intermediate[voice] <=
+                                piano_wave_sum[voice] -
+                                (piano_wave_sum[voice] >>> 4);
+                            piano_calc_stage[voice] <= 3'd4;
                         end
                         default: begin
                             piano_wave_sample[voice] <=
-                                saturate_16(piano_wave_sum[voice] >>> 1);
+                                saturate_16(
+                                    piano_norm_intermediate[voice] -
+                                    (piano_partial_sum[voice] >>> 5));
                             piano_calc_active[voice] <= 1'b0;
                         end
                     endcase
@@ -845,6 +941,9 @@ module poly_synth_core (
                 if (envelope_sample_tick) begin
                     piano_phase_latch[voice] <= phase_acc[voice];
                     piano_sustained_latch[voice] <= voice_sustained[voice];
+                    piano_track_latch[voice] <= (wave_sel == 2'd3);
+                    piano_note_latch[voice] <=
+                        voice_notes[voice*7 +: 7];
                     piano_calc_stage[voice] <= 0;
                     piano_calc_active[voice] <= 1'b1;
                 end
@@ -872,6 +971,10 @@ module poly_synth_core (
 
                 voice_sample_reg[voice] <=
                     voice_running[voice] ? voice_wave[voice] : 16'sd0;
+                voice_entry_accent_reg[voice] <=
+                    voice_entry_accent[voice];
+                voice_entry_accent_delay[voice] <=
+                    voice_entry_accent_reg[voice];
                 voice_velocity_reg[voice] <=
                     voice_running[voice] ? velocity_words[voice*7 +: 7] : 7'd0;
                 envelope_sample_reg[voice] <=
@@ -884,6 +987,8 @@ module poly_synth_core (
                 voice_scaled[voice] <= voice_scaled_next[voice];
 
                 if (voice_clear) begin
+                    voice_entry_accent_reg[voice] <= 0;
+                    voice_entry_accent_delay[voice] <= 0;
                     piano_calc_active[voice] <= 0;
                     piano_wave_sample[voice] <= 0;
                     piano_partial_sum[voice] <= 0;
@@ -917,7 +1022,7 @@ module poly_synth_core (
                         step_dividend[voice] <=
                             {envelope_level[voice], 16'b0};
                         step_div_quotient[voice] <= 0;
-                        step_divisor[voice] <= release_samples;
+                        step_divisor[voice] <= voice_release_duration[voice];
                         step_div_remainder[voice] <= 0;
                         step_div_remaining[voice] <= 6'd32;
                         step_div_active[voice] <= 1;
@@ -939,7 +1044,7 @@ module poly_synth_core (
                                 step_dividend[voice] <=
                                     {(16'hFFFF - sustain_target), 16'b0};
                                 step_div_quotient[voice] <= 0;
-                                step_divisor[voice] <= decay_samples;
+                                step_divisor[voice] <= voice_decay_duration[voice];
                                 step_div_remainder[voice] <= 0;
                                 step_div_remaining[voice] <= 6'd32;
                                 step_div_active[voice] <= 1;
@@ -955,7 +1060,8 @@ module poly_synth_core (
                             end
                         end
                         ENV_DECAY: begin
-                            if ((envelope_elapsed[voice] + 1'b1) >= decay_samples) begin
+                            if ((envelope_elapsed[voice] + 1'b1) >=
+                                step_divisor[voice]) begin
                                 envelope_level[voice] <= sustain_target;
                                 envelope_fraction[voice] <= 0;
                                 envelope_state[voice] <= ENV_SUSTAIN;
@@ -994,7 +1100,8 @@ module poly_synth_core (
                             end
                         end
                         ENV_RELEASE: begin
-                            if ((envelope_elapsed[voice] + 1'b1) >= release_samples) begin
+                            if ((envelope_elapsed[voice] + 1'b1) >=
+                                step_divisor[voice]) begin
                                 envelope_level[voice] <= 0;
                                 envelope_fraction[voice] <= 0;
                                 envelope_state[voice] <= ENV_IDLE;
@@ -1032,6 +1139,7 @@ module poly_synth_core (
         if (Reset) begin
             clipped_sample <= 20'sd0;
             mix_scaled_reg <= 0;
+            active_voice_count <= 0;
             audio_sample_reg <= 0;
             x_clamped <= 16'd32768;
             volume_busy <= 0;
@@ -1048,6 +1156,7 @@ module poly_synth_core (
         end else begin
             clipped_sample <= clipped_next;
             mix_scaled_reg <= mix_scaled_next;
+            active_voice_count <= active_voice_count_next;
             x_clamped <= x_clamped_next;
             volume_sample_pending <= envelope_sample_tick;
             peak_magnitude_pending <= volume_sample_pending;
@@ -1076,12 +1185,17 @@ module poly_synth_core (
                 volume_addend <= volume_addend << 1;
                 if (volume_bit == 3'd7) begin
                     volume_busy <= 0;
-                    if (volume_sign)
-                        audio_sample_reg <=
-                            -$signed(volume_accumulator_next[23:8]);
+                    if (volume_sign) begin
+                        if (volume_result_magnitude >= 16'd26000)
+                            audio_sample_reg <= -16'sd26000;
+                        else
+                            audio_sample_reg <=
+                                -$signed({1'b0, volume_result_magnitude});
+                    end else if (volume_result_magnitude >= 16'd26000)
+                        audio_sample_reg <= 16'sd26000;
                     else
                         audio_sample_reg <=
-                            $signed(volume_accumulator_next[23:8]);
+                            $signed(volume_result_magnitude);
                 end else begin
                     volume_bit <= volume_bit + 1'b1;
                 end

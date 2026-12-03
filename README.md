@@ -6,22 +6,24 @@ Hardware and embedded MicroBlaze software repository for the Spartan-7 (`xc7s50c
 
 ## Current Project State
 
-The current implementation is an eight-voice hardware MIDI synthesizer with an 88-key (A0-C8) piano renderer on the 640x480 HDMI display.
+The current implementation is an eight-voice hardware MIDI synthesizer with an 88-key (A0-C8) piano renderer and real-time HDMI display on the 640x480 display.
 
 ### Implemented Features
 
-- Eight hardware synthesizer voices running in the `hdmi_text_controller` custom IP.
+- Eight hardware synthesizer voices running in the `hdmi_text_controller` custom IP, using a 100 MHz MicroBlaze/AXI4-Lite control system and 2nd-order Sigma-Delta DAC output.
 - Hardware MIDI event FIFO with 64 entries.
 - Hardware tuning and key highlighting cover MIDI `21..108` (A0-C8); out-of-range MIDI notes are octave-folded into that range.
 - Idle/release/active voice allocation and oldest-active voice stealing across all eight voices.
-- Sine, sawtooth, square, and multi-harmonic acoustic piano waveforms with hardware velocity scaling and ADSR envelopes. Piano partials are processed over a four-cycle registered path.
-- The eight-voice mixer applies quarter-scale gain plus additional attenuation for dense chords; the sigma-delta input is bounded to 75% of full scale.
+- Sine, sawtooth, square, and multi-harmonic acoustic piano waveforms with hardware velocity scaling, registered fractional-step ADSR decay/release, and Piano-only bass-to-treble pitch key-tracking. Piano partials are processed over a four-cycle registered path.
+- The eight-voice mixer uses fixed quarter-scale per-voice gain followed by half-scale post-mix attenuation, with a final signed DAC clamp at +/-26000. The spectrum display applies separate single-note calibration and chord-sensitive gain, saturates at 63, and stretches full-scale bars to the spectrum box's inner top edge.
 - MIDI CC 64 sustain pedal with 3x natural damper bleed, silent-voice reclamation, a 1.1-second maximum hold, and damper-aware voice stealing; 4096-sample 16-bit echo buffer (about 335 ms at its decimated rate; two BRAM36 tiles).
-- HDMI highlighting derived directly from the eight active hardware voice gates.
-- A rising 128-frame note-history waterfall aligned to the 88-key keyboard, plus an eight-band shift-add audio spectrum analyzer beside the live oscilloscope.
+- HDMI highlighting derived directly from the active hardware voice keys.
+- A rising 128-frame note-history waterfall aligned to the 88-key keyboard, plus a low-to-high, left-to-right eight-band shift-add audio spectrum analyzer beside the live oscilloscope.
+- Live master volume starts at 184/255 (~72%) with the VOL HUD initialized consistently; F11/F12 still span 0..255. Hardware arpeggiator (Up, Down, Up-Down) controls, Urbana 7-segment highest-note/mode display, and dual audio-reactive RGB LEDs.
 - USB boot-keyboard support with six simultaneous HID key slots.
 - HDMI oscilloscope trace, waveform and polyphony indicators, ADSR bars, and firmware octave/looper status HUD.
-- USB piano controls, octave shifting from C2 to C7, waveform controls, live looper, and UART MIDI input.
+- Full 88-key USB and UART MIDI support. USB octave shifting reaches `OCT C0` while safely ignoring notes below MIDI 21 (A0); the upper range reaches MIDI 108 (C8).
+- USB waveform presets, live ADSR stage/value adjustment, volume, echo, sustain, arpeggiator, looper, and panic controls, plus UART MIDI CC support.
 - A PC-side Python MIDI bridge for USB MIDI controllers and MIDI files.
 - Mono synth audio is duplicated to `audio_l` and `audio_r` on `B13`/`B14`.
 
@@ -30,7 +32,7 @@ The current implementation is an eight-voice hardware MIDI synthesizer with an 8
 - HUD remains at y=0..63.
 - The oscilloscope occupies x=24..407, y=72..223; the eight-band spectrum analyzer is beside it at x=424..615, y=72..223.
 - The 128-row note-history waterfall fills x=8..631, y=232..359 and scrolls upward by one row per frame. Active ribbons keep a constant preset color, inactive lanes use a solid dark background, and white-key trails continue beneath inactive black-key positions.
-- The spectrum analyzer uses segmented cyan bars and suppresses peak caps when the live band level is zero.
+- The spectrum analyzer uses segmented cyan/green-to-yellow bars left-to-right from low to high frequency and suppresses peak caps when the live band level is zero; single notes peak near mid-box while loud chords reach the upper yellow region.
 - The A0-C8 keyboard is at x=8..631, y=364..459, with black keys ending at y=421.
 
 ### USB Keyboard Controls
@@ -38,13 +40,16 @@ The current implementation is an eight-voice hardware MIDI synthesizer with an 8
 | Key | Function |
 |---|---|
 | `A` through `'` | Piano notes in the selected octave |
-| `[` / `]` | Shift the USB piano octave down/up |
-| `1` / `2` / `3` | Select sine / sawtooth / square and restore the standard ADSR profile |
-| `4` | Select the acoustic piano preset (smooth ADSR; echo off by default) |
+| `[` / `]` | Shift the USB piano octave down/up, with the lowest setting `OCT C0` |
+| `` ` `` | Cycle the selected ADSR stage Attack -> Decay -> Sustain -> Release |
+| `-` / `=` | Decrease / increase the selected ADSR stage |
+| `F11` / `F12` | Decrease / increase master volume |
+| `1` / `2` / `3` | Select sine / sawtooth / square and restore that preset's factory ADSR profile |
+| `4` | Select Acoustic Piano and restore its 400 ms Release / 0 Sustain / 1.8 s Decay / 11 ms Attack preset |
 | `5` | Toggle echo |
 | `6` | Toggle the virtual sustain pedal (MIDI CC 64) |
-| `-` | Start/stop live MIDI event recording |
-| `=` | Toggle loop playback |
+| `Tab` | Cycle the hardware arpeggiator Off / Up / Down / Up-Down |
+| `F9` / `F10` | Start/stop live MIDI recording / toggle loop playback |
 | `Backspace` | Panic: silence all voices |
 
 The USB keyboard starts at octave C4 (`MIDI 60`). HID `ErrorRollOver`/`POSTFail` reports are ignored.
@@ -57,17 +62,20 @@ The USB keyboard starts at octave C4 (`MIDI 60`). HID `ErrorRollOver`/`POSTFail`
 | `0x04` | `slv_reg1` | Software active-key mask bits `63..32` |
 | `0x28` | `slv_reg10` | Waveform `[9:8]`, software override `[10]`, echo enable `[11]` |
 | `0x2C` | `slv_reg11` | Packed MIDI packet `{status, data1, data2}` |
-| `0x30` | `slv_reg12` | ADSR `[31:24]=release/10 ms`, `[23:16]=sustain`, `[15:8]=decay/10 ms`, `[7:0]=attack/ms`; Piano preset is `0x23006E0B` |
-| `0x34` | `slv_reg13` | Firmware HUD state: mode `[4:3]`, octave index `[2:0]` |
+| `0x30` | `slv_reg12` | ADSR `[31:24]=release/10 ms`, `[23:16]=sustain`, `[15:8]=decay/10 ms`, `[7:0]=attack/ms`; synth preset is `0x14991204`, Piano preset is `0x2800B40B` |
+| `0x34` | `slv_reg13` | Firmware HUD state: mode `[4:3]`, octave index `[2:0]`; C0 is octave index 0 |
+| `0x38` | `slv_reg14` | Master volume `[7:0]`, arpeggiator mode `[9:8]`, arpeggiator rate `[23:16]` |
 
 The hardware engine combines its own gated voice mask with the software mask for the HDMI piano display.
 
 ### Validation Status
 
-- Fresh Vivado 2022.2 standalone OOC synthesis reports setup WNS **+0.219 ns** with a 10 ns `axi_aclk` constraint; the derived 25 MHz clock reports **+25.434 ns**. Vivado notes that `HD.CLK_SRC` is unset, so OOC clock insertion delay/skew is not estimated. The current full-system routed result reports setup WNS **+0.565682 ns** and hold WHS **+0.054583 ns**.
-- The standalone RTL regression passes the held-key Piano envelope decay-to-silence check, ADSR HUD bars, constant-color waterfall at both vertical edges, white-key continuity beneath inactive sharps, active-sharp overlay, and silent spectrum-cap checks. The integrated testbench compiles and elaborates, but its full XSim run remains too slow to complete locally.
+- The latest Vivado 2022.2 `hdmi_text_controller_v2_0` OOC timing report meets 100 MHz setup with WNS **+0.121 ns** and TNS **0.000 ns**.
+- The latest full-design routed build meets 100 MHz timing with setup WNS **+0.201 ns**, TNS **0.000 ns**, hold WHS **+0.026 ns**, and THS **0.000 ns** after master-volume, arpeggiator, fractional-step envelope/key-tracking, and visualizer additions.
+- Standalone RTL/XSim regressions cover Piano and HUD rendering, constant-color waterfall ribbons, silent spectrum caps, volume tap isolation, UP/DOWN arpeggiation, C4/F#5/idle 7-segment decode, and RGB PWM.
+- The spectrum pixel regression feeds C2 and C7 tones through the filter bank and verifies bass pixels at the leftmost bar and treble pixels at the rightmost bar.
 - A clean MicroBlaze `synth_app.elf` build from current firmware sources succeeds using the generated MicroBlaze compile/link flags.
-- Standalone XSim smoke tests previously passed MIDI A0/C8 mapping, out-of-range octave folding, key highlighting, and scope-trace rendering. Board-level audio and display behavior still requires hardware testing.
+- Standalone smoke tests cover MIDI A0/C8 mapping, bottom-octave USB note filtering, key highlighting, and scope-trace rendering. Board-level audio and display behavior still requires hardware testing.
 
 ### MIDI UART Bridge
 
@@ -85,6 +93,11 @@ python scripts/midi_bridge.py --port COM8 --midi song.mid
 
 The bridge forwards raw MIDI data at `115200` baud. It skips General MIDI Channel 10 percussion unless `--include-drums` is supplied and octave-folds Note On/Note Off messages into `21..108`.
 MIDI-file playback sends sustain-off and all-notes-off messages on completion or interruption.
+
+Supported live MIDI controls include CC 64 (sustain), CC 123/120 (all-notes-off/panic),
+CC 7 (master volume), CC 14 (arpeggiator mode), CC 73 (Attack), CC 75 (Decay),
+CC 79 (Sustain), and CC 72 (Release). All ADSR CC values use the 0..127 MIDI range
+and are scaled into the live 8-bit ADSR register bytes.
 
 ---
 

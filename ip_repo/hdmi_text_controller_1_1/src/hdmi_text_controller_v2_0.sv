@@ -102,6 +102,7 @@ module hdmi_text_controller_v2_0 #
     logic [31:0] adsr_config;
     logic [255:0] engine_tuning_words;
     logic [55:0] velocity_words;
+    logic [55:0] engine_voice_notes;
     logic [7:0] engine_voice_gate;
     logic [7:0] voice_sustained;
     logic voice_clear;
@@ -251,8 +252,8 @@ module hdmi_text_controller_v2_0 #
             effect_status_sync2 <= 0;
             spec_band_sync1 <= 0;
             spec_band_sync2 <= 0;
-            master_vol_sync1 <= 8'd204;
-            master_vol_sync2 <= 8'd204;
+            master_vol_sync1 <= 8'd184;
+            master_vol_sync2 <= 8'd184;
             arp_mode_sync1 <= 0;
             arp_mode_sync2 <= 0;
             spec_band_snapshot <= 0;
@@ -651,6 +652,7 @@ hdmi_text_controller_v2_0_AXI # (
         .voice_idle(voice_idle),
         .tuning_words(engine_tuning_words),
         .velocity_words(velocity_words),
+        .voice_notes(engine_voice_notes),
         .voice_gate(engine_voice_gate),
         .voice_sustained(voice_sustained),
         .voice_clear(voice_clear),
@@ -663,6 +665,7 @@ hdmi_text_controller_v2_0_AXI # (
         .Clk(axi_aclk),
         .Reset(reset_ah),
         .tuning_words(engine_tuning_words),
+        .voice_notes(engine_voice_notes),
         .voice_gate(engine_voice_gate),
         .voice_sustained(voice_sustained),
         .velocity_words(velocity_words),
