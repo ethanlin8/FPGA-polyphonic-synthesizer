@@ -1,3 +1,5 @@
+// 640x480 HUD, scope, spectrum, waterfall, and 88-key piano pixel renderer.
+// Clock domain: Clk at 100 MHz. Ports: VGA coordinates, synth state, RGB and waterfall reads.
 module piano_mapper (
     input  logic        Clk,
     input  logic        Reset,
@@ -27,6 +29,109 @@ module piano_mapper (
     output logic [3:0] Blue
 );
 
+    // 1. Pixel layout and palette. Bounds preserve the existing inclusive/exclusive edges.
+    localparam logic [9:0] HUD_Y_END = 10'd64;
+    localparam logic [9:0] SCOPE_X_MIN = 10'd24;
+    localparam logic [9:0] SCOPE_X_MAX = 10'd407;
+    localparam logic [9:0] SCOPE_Y_MIN = 10'd72;
+    localparam logic [9:0] SCOPE_Y_MAX = 10'd223;
+    localparam logic [9:0] SCOPE_CENTER_Y = 10'd148;
+    localparam logic [9:0] SPECTRUM_X_MIN = 10'd424;
+    localparam logic [9:0] SPECTRUM_X_MAX = 10'd615;
+    localparam logic [9:0] SPECTRUM_BAR_X_MIN = 10'd428;
+    localparam logic [9:0] SPECTRUM_Y_MIN = 10'd72;
+    localparam logic [9:0] SPECTRUM_Y_MAX = 10'd223;
+    localparam logic [9:0] SPECTRUM_BASELINE_Y = 10'd215;
+    localparam logic [6:0] SPECTRUM_YELLOW_HEIGHT = 7'd48;
+    localparam logic [6:0] SPECTRUM_GREEN_HEIGHT = 7'd24;
+    localparam logic [9:0] WATERFALL_X_MIN = 10'd8;
+    localparam logic [9:0] WATERFALL_X_END = 10'd632;
+    localparam logic [9:0] WATERFALL_Y_MIN = 10'd232;
+    localparam logic [9:0] WATERFALL_Y_MAX = 10'd359;
+    localparam logic [8:0] WATERFALL_LAST_ROW_OFFSET = 9'd359;
+    localparam logic [9:0] PIANO_X_MIN = 10'd8;
+    localparam logic [9:0] PIANO_X_END = 10'd632;
+    localparam logic [9:0] PIANO_Y_MIN = 10'd364;
+    localparam logic [9:0] PIANO_Y_END = 10'd460;
+    localparam logic [9:0] PIANO_BLACK_KEY_END_Y = 10'd422;
+    localparam logic [9:0] PIANO_SCAN_RESET_X = 10'd7;
+    localparam logic [9:0] PIANO_WHITE_KEY_WIDTH = 10'd12;
+    localparam logic [3:0] PIANO_BLACK_KEY_LEFT_EDGE = 4'd2;
+    localparam logic [3:0] PIANO_BLACK_KEY_RIGHT_EDGE = 4'd8;
+    localparam logic [9:0] RASTER_LAST_X = 10'd799;
+    localparam logic [9:0] RASTER_LAST_Y = 10'd524;
+    localparam logic [9:0] FRAME_START_Y = 10'd480;
+    localparam logic [9:0] HUD_TEXT_Y = 10'd12;
+    localparam logic [9:0] HUD_TEXT_Y_END = 10'd18;
+    localparam logic [9:0] HUD_WAVE_LABEL_X = 10'd8;
+    localparam logic [9:0] HUD_WAVE_LABEL_END_X = 10'd24;
+    localparam logic [9:0] HUD_WAVE_VALUE_X = 10'd32;
+    localparam logic [9:0] HUD_WAVE_VALUE_END_X = 10'd52;
+    localparam logic [9:0] HUD_VOICE_LABEL_X = 10'd78;
+    localparam logic [9:0] HUD_VOICE_LABEL_END_X = 10'd98;
+    localparam logic [9:0] HUD_OCTAVE_LABEL_X = 10'd326;
+    localparam logic [9:0] HUD_OCTAVE_LABEL_END_X = 10'd350;
+    localparam logic [9:0] HUD_STATUS_LABEL_X = 10'd410;
+    localparam logic [9:0] HUD_STATUS_LABEL_END_X = 10'd426;
+    localparam logic [9:0] HUD_SUSTAIN_LABEL_X = 10'd456;
+    localparam logic [9:0] HUD_SUSTAIN_LABEL_END_X = 10'd468;
+    localparam logic [9:0] HUD_ECHO_LABEL_X = 10'd488;
+    localparam logic [9:0] HUD_ECHO_LABEL_END_X = 10'd504;
+    localparam logic [9:0] HUD_VOICE_Y = 10'd13;
+    localparam logic [9:0] HUD_VOICE_Y_END = 10'd20;
+    localparam logic [9:0] HUD_VOICE_LED_X = 10'd108;
+    localparam logic [9:0] HUD_VOICE_LED_WIDTH = 10'd8;
+    localparam logic [9:0] HUD_VOICE_LED_PITCH = 10'd12;
+    localparam logic [9:0] HUD_ADSR_Y = 10'd22;
+    localparam logic [9:0] HUD_ADSR_Y_END = 10'd50;
+    localparam logic [9:0] HUD_ADSR_ATTACK_Y = 10'd22;
+    localparam logic [9:0] HUD_ADSR_DECAY_Y = 10'd29;
+    localparam logic [9:0] HUD_ADSR_SUSTAIN_Y = 10'd36;
+    localparam logic [9:0] HUD_ADSR_RELEASE_Y = 10'd43;
+    localparam logic [9:0] HUD_ADSR_LABEL_X = 10'd250;
+    localparam logic [9:0] HUD_ADSR_LABEL_END_X = 10'd254;
+    localparam logic [9:0] HUD_ADSR_BAR_X = 10'd264;
+    localparam logic [9:0] HUD_ADSR_BAR_END_X = 10'd324;
+    localparam integer SPECTRUM_BAND_COUNT = 8;
+    localparam integer SPECTRUM_BAND_BITS = 6;
+    localparam logic [9:0] SPECTRUM_BAND_PITCH = 10'd24;
+    localparam logic [9:0] SPECTRUM_BAR_WIDTH = 10'd16;
+
+    localparam logic [11:0] COLOR_BLACK = 12'h000;
+    localparam logic [11:0] COLOR_WATERFALL_GOLD = 12'hFC0;
+    localparam logic [11:0] COLOR_WATERFALL_CYAN = 12'h4FF;
+    localparam logic [11:0] COLOR_ACTIVE_GREEN = 12'h4F8;
+    localparam logic [11:0] COLOR_WATERFALL_PINK = 12'hF4A;
+    localparam logic [11:0] COLOR_PRESET_TEXT = 12'h062;
+    localparam logic [11:0] COLOR_INDICATOR_OFF = 12'h536;
+    localparam logic [11:0] COLOR_TEXT = 12'hCDE;
+    localparam logic [11:0] COLOR_VOICE_OFF = 12'h334;
+    localparam logic [11:0] COLOR_ADSR_BAR = 12'h4A8;
+    localparam logic [11:0] COLOR_SCOPE_BACKGROUND = 12'h041;
+    localparam logic [11:0] COLOR_BOX_BORDER = 12'h174;
+    localparam logic [11:0] COLOR_SCOPE_TRACE = 12'h5FC;
+    localparam logic [11:0] COLOR_SPECTRUM_BACKGROUND = 12'h031;
+    localparam logic [11:0] COLOR_SPECTRUM_PEAK = 12'hFF8;
+    localparam logic [11:0] COLOR_SPECTRUM_CYAN = 12'h2CF;
+    localparam logic [11:0] COLOR_WATERFALL_BACKGROUND = 12'h010;
+    localparam logic [11:0] COLOR_ACTIVE_KEY = 12'hF80;
+    localparam logic [11:0] COLOR_BLACK_KEY = 12'h111;
+    localparam logic [11:0] COLOR_KEY_SEPARATOR = 12'h444;
+    localparam logic [11:0] COLOR_WHITE_KEY = 12'hFFF;
+    localparam integer ADSR_ATTACK_MSB = 7;
+    localparam integer ADSR_ATTACK_LSB = 0;
+    localparam integer ADSR_DECAY_MSB = 15;
+    localparam integer ADSR_DECAY_LSB = 8;
+    localparam integer ADSR_SUSTAIN_MSB = 23;
+    localparam integer ADSR_SUSTAIN_LSB = 16;
+    localparam integer ADSR_RELEASE_MSB = 31;
+    localparam integer ADSR_RELEASE_LSB = 24;
+    localparam integer FIRMWARE_OCTAVE_MSB = 2;
+    localparam integer FIRMWARE_OCTAVE_LSB = 0;
+    localparam integer FIRMWARE_MODE_MSB = 4;
+    localparam integer FIRMWARE_MODE_LSB = 3;
+
+    // 2. Keyboard mapping and display helpers.
     logic [5:0] white_idx;
     logic [3:0] local_x;
     logic [3:0] octave_note_index;
@@ -141,15 +246,16 @@ module piano_mapper (
         logic [6:0] note;
         begin
             key_at_x = 7'd127;
-            if ((x >= 10'd8) && (x < 10'd632)) begin
-                offset = x - 10'd8;
-                white_key = offset / 12;
-                key_x = offset % 12;
+            if ((x >= PIANO_X_MIN) && (x < PIANO_X_END)) begin
+                offset = x - PIANO_X_MIN;
+                white_key = offset / PIANO_WHITE_KEY_WIDTH;
+                key_x = offset % PIANO_WHITE_KEY_WIDTH;
                 note = white_note_number(white_key);
-                if ((key_x >= 4'd8) &&
+                if ((key_x >= PIANO_BLACK_KEY_RIGHT_EDGE) &&
                     (black_after_white(white_key) != 0))
                     note = black_after_white(white_key);
-                else if ((key_x <= 4'd2) && (white_key != 0) &&
+                else if ((key_x <= PIANO_BLACK_KEY_LEFT_EDGE) &&
+                         (white_key != 0) &&
                          (black_after_white(white_key - 1'b1) != 0))
                     note = black_after_white(white_key - 1'b1);
                 key_at_x = note - 7'd21;
@@ -162,9 +268,9 @@ module piano_mapper (
         logic [5:0] white_key;
         begin
             white_key_at_x = 7'd127;
-            if ((x >= 10'd8) && (x < 10'd632)) begin
-                offset = x - 10'd8;
-                white_key = offset / 12;
+            if ((x >= PIANO_X_MIN) && (x < PIANO_X_END)) begin
+                offset = x - PIANO_X_MIN;
+                white_key = offset / PIANO_WHITE_KEY_WIDTH;
                 white_key_at_x = white_note_number(white_key) - 7'd21;
             end
         end
@@ -175,18 +281,18 @@ module piano_mapper (
         input logic [1:0] wave
     );
         begin
-            waterfall_tint = 12'h000;
+            waterfall_tint = COLOR_BLACK;
             case (code)
-                2'b01: waterfall_tint = 12'hFC0;
-                2'b10: waterfall_tint = 12'h4FF;
+                2'b01: waterfall_tint = COLOR_WATERFALL_GOLD;
+                2'b10: waterfall_tint = COLOR_WATERFALL_CYAN;
                 2'b11: begin
                     if (wave == 2'd2) begin
-                        waterfall_tint = 12'h4F8;
+                        waterfall_tint = COLOR_ACTIVE_GREEN;
                     end else begin
-                        waterfall_tint = 12'hF4A;
+                        waterfall_tint = COLOR_WATERFALL_PINK;
                     end
                 end
-                default: waterfall_tint = 12'h000;
+                default: waterfall_tint = COLOR_BLACK;
             endcase
         end
     endfunction
@@ -254,10 +360,11 @@ module piano_mapper (
         end
     endfunction
 
+    // 3. Waterfall address calculation and per-frame spectrum peak hold.
     always_comb begin
-        if (DrawX == 10'd799) begin
+        if (DrawX == RASTER_LAST_X) begin
             waterfall_next_x = 0;
-            waterfall_next_y = (DrawY == 10'd524) ? 10'd0 :
+            waterfall_next_y = (DrawY == RASTER_LAST_Y) ? 10'd0 :
                                DrawY + 1'b1;
         end else begin
             waterfall_next_x = DrawX + 1'b1;
@@ -271,13 +378,13 @@ module piano_mapper (
         waterfall_next_in = 1'b0;
         waterfall_next_key = 7'd127;
         waterfall_next_white_key = 7'd127;
-        if ((waterfall_next_x >= 10'd8) &&
-            (waterfall_next_x < 10'd632) &&
-            (waterfall_next_y >= 10'd232) &&
-            (waterfall_next_y <= 10'd359)) begin
+        if ((waterfall_next_x >= WATERFALL_X_MIN) &&
+            (waterfall_next_x < WATERFALL_X_END) &&
+            (waterfall_next_y >= WATERFALL_Y_MIN) &&
+            (waterfall_next_y <= WATERFALL_Y_MAX)) begin
             waterfall_next_in = 1'b1;
             waterfall_fetch_offset =
-                9'd359 - {1'b0, waterfall_next_y};
+                WATERFALL_LAST_ROW_OFFSET - {1'b0, waterfall_next_y};
             waterfall_fetch_row =
                 waterfall_wr_row - waterfall_fetch_offset[6:0];
             waterfall_next_key = key_at_x(waterfall_next_x);
@@ -315,10 +422,12 @@ module piano_mapper (
                 peak_hold[band] <= 0;
                 peak_decay_count[band] <= 4'd15;
             end
-        end else if ((DrawX == 10'd0) && (DrawY == 10'd480)) begin
+        end else if ((DrawX == 10'd0) && (DrawY == FRAME_START_Y)) begin
             for (int band = 0; band < 8; band++) begin
-                if (spec_band[band*6 +: 6] >= peak_hold[band]) begin
-                    peak_hold[band] <= spec_band[band*6 +: 6];
+                if (spec_band[band*SPECTRUM_BAND_BITS +:
+                              SPECTRUM_BAND_BITS] >= peak_hold[band]) begin
+                    peak_hold[band] <= spec_band[band*SPECTRUM_BAND_BITS +:
+                                                 SPECTRUM_BAND_BITS];
                     peak_decay_count[band] <= 4'd15;
                 end else if (peak_decay_count[band] == 0) begin
                     if (peak_hold[band] != 0)
@@ -337,12 +446,13 @@ module piano_mapper (
             local_x <= 4'd0;
             octave_note_index <= 4'd9;
             white_midi_counter <= 7'd21;
-        end else if (DrawX == 10'd7) begin
+        end else if (DrawX == PIANO_SCAN_RESET_X) begin
             white_idx <= 6'd0;
             local_x <= 4'd0;
             octave_note_index <= 4'd9;
             white_midi_counter <= 7'd21;
-        end else if ((DrawX >= 10'd8) && (DrawX < 10'd632)) begin
+        end else if ((DrawX >= PIANO_X_MIN) &&
+                     (DrawX < PIANO_X_END)) begin
             if (local_x == 4'd11) begin
                 local_x <= 4'd0;
                 if (white_idx < 6'd51) begin
@@ -361,6 +471,7 @@ module piano_mapper (
         end
     end
 
+    // 4. HUD, oscilloscope, spectrum bars, waterfall, and piano pixel output.
     always_comb begin
         Red = 4'h1;
         Green = 4'h1;
@@ -386,26 +497,30 @@ module piano_mapper (
         text_character = 8'd0;
         spectrum_index = 0;
         for (int band = 0; band < 8; band++) begin
-            if ((DrawX >= (10'd424 + band*24)) &&
-                (DrawX < (10'd448 + band*24)))
+            if ((DrawX >= (SPECTRUM_X_MIN +
+                           band*SPECTRUM_BAND_PITCH)) &&
+                (DrawX < (SPECTRUM_X_MIN + SPECTRUM_BAND_PITCH +
+                          band*SPECTRUM_BAND_PITCH)))
                 spectrum_index = band[2:0];
         end
-        spectrum_level = spec_band[spectrum_index*6 +: 6];
+        spectrum_level = spec_band[spectrum_index*SPECTRUM_BAND_BITS +:
+                                   SPECTRUM_BAND_BITS];
         spectrum_peak = peak_hold[spectrum_index];
-        spectrum_segment = (DrawY < 10'd215) ?
-                           ((10'd215 - DrawY) >> 1) : 6'd0;
-        spectrum_bar_top = 10'd215 -
+        spectrum_segment = (DrawY < SPECTRUM_BASELINE_Y) ?
+                           ((SPECTRUM_BASELINE_Y - DrawY) >> 1) : 6'd0;
+        spectrum_bar_top = SPECTRUM_BASELINE_Y -
                            ({4'b0, spectrum_level} << 1);
-        spectrum_peak_top = 10'd215 -
+        spectrum_peak_top = SPECTRUM_BASELINE_Y -
                             ({4'b0, spectrum_peak} << 1);
 
-        if (DrawY < 10'd64) begin
-            if ((DrawY >= 10'd12) && (DrawY < 10'd18) &&
-                (DrawX >= 10'd8) && (DrawX < 10'd24)) begin
+        if (DrawY < HUD_Y_END) begin
+            if ((DrawY >= HUD_TEXT_Y) && (DrawY < HUD_TEXT_Y_END) &&
+                (DrawX >= HUD_WAVE_LABEL_X) &&
+                (DrawX < HUD_WAVE_LABEL_END_X)) begin
                 text_active = 1'b1;
-                text_index = (DrawX - 10'd8) >> 2;
-                text_column = (DrawX - 10'd8) & 2'b11;
-                text_row = DrawY - 10'd12;
+                text_index = (DrawX - HUD_WAVE_LABEL_X) >> 2;
+                text_column = (DrawX - HUD_WAVE_LABEL_X) & 2'b11;
+                text_row = DrawY - HUD_TEXT_Y;
                 case (text_index)
                     0: text_character = "W";
                     1: text_character = "A";
@@ -413,25 +528,29 @@ module piano_mapper (
                     3: text_character = "E";
                     default: text_character = 0;
                 endcase
-            end else if ((DrawY >= 10'd12) && (DrawY < 10'd18) &&
-                         (DrawX >= 10'd32) && (DrawX < 10'd52)) begin
+            end else if ((DrawY >= HUD_TEXT_Y) &&
+                         (DrawY < HUD_TEXT_Y_END) &&
+                         (DrawX >= HUD_WAVE_VALUE_X) &&
+                         (DrawX < HUD_WAVE_VALUE_END_X)) begin
                 text_active = 1'b1;
-                text_index = (DrawX - 10'd32) >> 2;
-                text_column = (DrawX - 10'd32) & 2'b11;
-                text_row = DrawY - 10'd12;
+                text_index = (DrawX - HUD_WAVE_VALUE_X) >> 2;
+                text_column = (DrawX - HUD_WAVE_VALUE_X) & 2'b11;
+                text_row = DrawY - HUD_TEXT_Y;
                 case (wave_sel)
                     0: case (text_index) 0: text_character="S"; 1: text_character="I"; 2: text_character="N"; 3: text_character="E"; default: text_character=0; endcase
                     1: case (text_index) 0: text_character="S"; 1: text_character="A"; 2: text_character="W"; 3: text_character=0; default: text_character=0; endcase
                     2: case (text_index) 0: text_character="S"; 1: text_character="Q"; 2: text_character="R"; 3: text_character=0; default: text_character=0; endcase
                     default: case (text_index) 0: text_character="P"; 1: text_character="I"; 2: text_character="A"; 3: text_character="N"; 4: text_character="O"; default: text_character=0; endcase
                 endcase
-                {Red, Green, Blue} = 12'h062;
-            end else if ((DrawY >= 10'd12) && (DrawY < 10'd18) &&
-                         (DrawX >= 10'd78) && (DrawX < 10'd98)) begin
+                {Red, Green, Blue} = COLOR_PRESET_TEXT;
+            end else if ((DrawY >= HUD_TEXT_Y) &&
+                         (DrawY < HUD_TEXT_Y_END) &&
+                         (DrawX >= HUD_VOICE_LABEL_X) &&
+                         (DrawX < HUD_VOICE_LABEL_END_X)) begin
                 text_active = 1'b1;
-                text_index = (DrawX - 10'd78) >> 2;
-                text_column = (DrawX - 10'd78) & 2'b11;
-                text_row = DrawY - 10'd12;
+                text_index = (DrawX - HUD_VOICE_LABEL_X) >> 2;
+                text_column = (DrawX - HUD_VOICE_LABEL_X) & 2'b11;
+                text_row = DrawY - HUD_TEXT_Y;
                 case (text_index)
                     0: text_character = "V";
                     1: text_character = "O";
@@ -440,51 +559,62 @@ module piano_mapper (
                     4: text_character = "E";
                     default: text_character = 0;
                 endcase
-            end else if ((DrawY >= 10'd12) && (DrawY < 10'd18) &&
-                         (DrawX >= 10'd326) && (DrawX < 10'd350)) begin
+            end else if ((DrawY >= HUD_TEXT_Y) &&
+                         (DrawY < HUD_TEXT_Y_END) &&
+                         (DrawX >= HUD_OCTAVE_LABEL_X) &&
+                         (DrawX < HUD_OCTAVE_LABEL_END_X)) begin
                 text_active = 1'b1;
-                text_index = (DrawX - 10'd326) >> 2;
-                text_column = (DrawX - 10'd326) & 2'b11;
-                text_row = DrawY - 10'd12;
+                text_index = (DrawX - HUD_OCTAVE_LABEL_X) >> 2;
+                text_column = (DrawX - HUD_OCTAVE_LABEL_X) & 2'b11;
+                text_row = DrawY - HUD_TEXT_Y;
                 case (text_index)
                     0: text_character = "O";
                     1: text_character = "C";
                     2: text_character = "T";
                     3: text_character = 8'h20;
                     4: text_character = "C";
-                    5: text_character = 8'd50 + firmware_status[2:0];
+                    5: text_character =
+                        8'd50 + firmware_status[FIRMWARE_OCTAVE_MSB:
+                                                FIRMWARE_OCTAVE_LSB];
                     default: text_character = 0;
                 endcase
-            end else if ((DrawY >= 10'd12) && (DrawY < 10'd18) &&
-                         (DrawX >= 10'd410) && (DrawX < 10'd426)) begin
+            end else if ((DrawY >= HUD_TEXT_Y) &&
+                         (DrawY < HUD_TEXT_Y_END) &&
+                         (DrawX >= HUD_STATUS_LABEL_X) &&
+                         (DrawX < HUD_STATUS_LABEL_END_X)) begin
                 text_active = 1'b1;
-                text_index = (DrawX - 10'd410) >> 2;
-                text_column = (DrawX - 10'd410) & 2'b11;
-                text_row = DrawY - 10'd12;
-                case (firmware_status[4:3])
+                text_index = (DrawX - HUD_STATUS_LABEL_X) >> 2;
+                text_column = (DrawX - HUD_STATUS_LABEL_X) & 2'b11;
+                text_row = DrawY - HUD_TEXT_Y;
+                case (firmware_status[FIRMWARE_MODE_MSB:
+                                      FIRMWARE_MODE_LSB])
                     0: case (text_index) 0: text_character="I"; 1: text_character="D"; 2: text_character="L"; 3: text_character="E"; default: text_character=0; endcase
                     1: case (text_index) 0: text_character="S"; 1: text_character="O"; 2: text_character="N"; 3: text_character="G"; default: text_character=0; endcase
                     2: case (text_index) 0: text_character="R"; 1: text_character="E"; 2: text_character="C"; 3: text_character=0; default: text_character=0; endcase
                     default: case (text_index) 0: text_character="L"; 1: text_character="O"; 2: text_character="O"; 3: text_character="P"; default: text_character=0; endcase
                 endcase
-            end else if ((DrawY >= 10'd12) && (DrawY < 10'd18) &&
-                         (DrawX >= 10'd456) && (DrawX < 10'd468)) begin
+            end else if ((DrawY >= HUD_TEXT_Y) &&
+                         (DrawY < HUD_TEXT_Y_END) &&
+                         (DrawX >= HUD_SUSTAIN_LABEL_X) &&
+                         (DrawX < HUD_SUSTAIN_LABEL_END_X)) begin
                 text_active = 1'b1;
-                text_index = (DrawX - 10'd456) >> 2;
-                text_column = (DrawX - 10'd456) & 2'b11;
-                text_row = DrawY - 10'd12;
+                text_index = (DrawX - HUD_SUSTAIN_LABEL_X) >> 2;
+                text_column = (DrawX - HUD_SUSTAIN_LABEL_X) & 2'b11;
+                text_row = DrawY - HUD_TEXT_Y;
                 case (text_index)
                     0: text_character = "S";
                     1: text_character = "U";
                     2: text_character = "S";
                     default: text_character = 0;
                 endcase
-            end else if ((DrawY >= 10'd12) && (DrawY < 10'd18) &&
-                         (DrawX >= 10'd488) && (DrawX < 10'd504)) begin
+            end else if ((DrawY >= HUD_TEXT_Y) &&
+                         (DrawY < HUD_TEXT_Y_END) &&
+                         (DrawX >= HUD_ECHO_LABEL_X) &&
+                         (DrawX < HUD_ECHO_LABEL_END_X)) begin
                 text_active = 1'b1;
-                text_index = (DrawX - 10'd488) >> 2;
-                text_column = (DrawX - 10'd488) & 2'b11;
-                text_row = DrawY - 10'd12;
+                text_index = (DrawX - HUD_ECHO_LABEL_X) >> 2;
+                text_column = (DrawX - HUD_ECHO_LABEL_X) & 2'b11;
+                text_row = DrawY - HUD_TEXT_Y;
                 case (text_index)
                     0: text_character = "E";
                     1: text_character = "C";
@@ -495,113 +625,153 @@ module piano_mapper (
             end
 
             if (text_active && font_pixel(text_character, text_row, text_column)) begin
-                if ((DrawX >= 10'd456) && (DrawX < 10'd468))
-                    {Red, Green, Blue} = sustain_pedal ? 12'h4F8 : 12'h536;
-                else if ((DrawX >= 10'd488) && (DrawX < 10'd504))
-                    {Red, Green, Blue} = echo_en ? 12'h4F8 : 12'h536;
+                if ((DrawX >= HUD_SUSTAIN_LABEL_X) &&
+                    (DrawX < HUD_SUSTAIN_LABEL_END_X))
+                    {Red, Green, Blue} = sustain_pedal ?
+                                         COLOR_ACTIVE_GREEN : COLOR_INDICATOR_OFF;
+                else if ((DrawX >= HUD_ECHO_LABEL_X) &&
+                         (DrawX < HUD_ECHO_LABEL_END_X))
+                    {Red, Green, Blue} = echo_en ?
+                                         COLOR_ACTIVE_GREEN : COLOR_INDICATOR_OFF;
                 else
-                    {Red, Green, Blue} = 12'hCDE;
+                    {Red, Green, Blue} = COLOR_TEXT;
             end
 
-            if ((DrawY >= 10'd13) && (DrawY < 10'd20)) begin
+            if ((DrawY >= HUD_VOICE_Y) && (DrawY < HUD_VOICE_Y_END)) begin
                 for (int led = 0; led < 8; led++) begin
-                    if ((DrawX >= (10'd108 + led*12)) &&
-                        (DrawX < (10'd116 + led*12))) begin
+                    if ((DrawX >= (HUD_VOICE_LED_X +
+                                   led*HUD_VOICE_LED_PITCH)) &&
+                        (DrawX < (HUD_VOICE_LED_X + HUD_VOICE_LED_WIDTH +
+                                  led*HUD_VOICE_LED_PITCH))) begin
                         if (voice_gate[led])
-                            {Red, Green, Blue} = 12'h4F8;
+                            {Red, Green, Blue} = COLOR_ACTIVE_GREEN;
                         else
-                            {Red, Green, Blue} = 12'h334;
+                            {Red, Green, Blue} = COLOR_VOICE_OFF;
                     end
                 end
             end
 
-            if ((DrawY >= 10'd22) && (DrawY < 10'd50)) begin
+            if ((DrawY >= HUD_ADSR_Y) && (DrawY < HUD_ADSR_Y_END)) begin
                 case (DrawY)
-                    22,23,24,25,26: begin
-                        if (DrawX >= 10'd250 && DrawX < 10'd254 &&
-                            font_pixel("A", DrawY - 10'd22, DrawX-10'd250))
-                            {Red, Green, Blue} = 12'hCDE;
-                        if (DrawX >= 10'd264 && DrawX < 10'd324 &&
-                            (DrawX-10'd264) <
-                            (({8'd0, adsr_config[7:0]} * 16'd60) >> 8))
-                            {Red, Green, Blue} = 12'h4A8;
+                    HUD_ADSR_ATTACK_Y, HUD_ADSR_ATTACK_Y + 1,
+                    HUD_ADSR_ATTACK_Y + 2, HUD_ADSR_ATTACK_Y + 3,
+                    HUD_ADSR_ATTACK_Y + 4: begin
+                        if (DrawX >= HUD_ADSR_LABEL_X &&
+                            DrawX < HUD_ADSR_LABEL_END_X &&
+                            font_pixel("A", DrawY - HUD_ADSR_ATTACK_Y,
+                                       DrawX - HUD_ADSR_LABEL_X))
+                            {Red, Green, Blue} = COLOR_TEXT;
+                        if (DrawX >= HUD_ADSR_BAR_X &&
+                            DrawX < HUD_ADSR_BAR_END_X &&
+                            (DrawX-HUD_ADSR_BAR_X) <
+                            (({8'd0, adsr_config[ADSR_ATTACK_MSB:
+                                                ADSR_ATTACK_LSB]} *
+                              16'd60) >> 8))
+                            {Red, Green, Blue} = COLOR_ADSR_BAR;
                     end
-                    29,30,31,32,33: begin
-                        if (DrawX >= 10'd250 && DrawX < 10'd254 &&
-                            font_pixel("D", DrawY - 10'd29, DrawX-10'd250))
-                            {Red, Green, Blue} = 12'hCDE;
-                        if (DrawX >= 10'd264 && DrawX < 10'd324 &&
-                            (DrawX-10'd264) <
-                            (({8'd0, adsr_config[15:8]} * 16'd60) >> 8))
-                            {Red, Green, Blue} = 12'h4A8;
+                    HUD_ADSR_DECAY_Y, HUD_ADSR_DECAY_Y + 1,
+                    HUD_ADSR_DECAY_Y + 2, HUD_ADSR_DECAY_Y + 3,
+                    HUD_ADSR_DECAY_Y + 4: begin
+                        if (DrawX >= HUD_ADSR_LABEL_X &&
+                            DrawX < HUD_ADSR_LABEL_END_X &&
+                            font_pixel("D", DrawY - HUD_ADSR_DECAY_Y,
+                                       DrawX - HUD_ADSR_LABEL_X))
+                            {Red, Green, Blue} = COLOR_TEXT;
+                        if (DrawX >= HUD_ADSR_BAR_X &&
+                            DrawX < HUD_ADSR_BAR_END_X &&
+                            (DrawX-HUD_ADSR_BAR_X) <
+                            (({8'd0, adsr_config[ADSR_DECAY_MSB:
+                                                ADSR_DECAY_LSB]} *
+                              16'd60) >> 8))
+                            {Red, Green, Blue} = COLOR_ADSR_BAR;
                     end
-                    36,37,38,39,40: begin
-                        if (DrawX >= 10'd250 && DrawX < 10'd254 &&
-                            font_pixel("S", DrawY - 10'd36, DrawX-10'd250))
-                            {Red, Green, Blue} = 12'hCDE;
-                        if (DrawX >= 10'd264 && DrawX < 10'd324 &&
-                            (DrawX-10'd264) <
-                            (({8'd0, adsr_config[23:16]} * 16'd60) >> 8))
-                            {Red, Green, Blue} = 12'h4A8;
+                    HUD_ADSR_SUSTAIN_Y, HUD_ADSR_SUSTAIN_Y + 1,
+                    HUD_ADSR_SUSTAIN_Y + 2, HUD_ADSR_SUSTAIN_Y + 3,
+                    HUD_ADSR_SUSTAIN_Y + 4: begin
+                        if (DrawX >= HUD_ADSR_LABEL_X &&
+                            DrawX < HUD_ADSR_LABEL_END_X &&
+                            font_pixel("S", DrawY - HUD_ADSR_SUSTAIN_Y,
+                                       DrawX - HUD_ADSR_LABEL_X))
+                            {Red, Green, Blue} = COLOR_TEXT;
+                        if (DrawX >= HUD_ADSR_BAR_X &&
+                            DrawX < HUD_ADSR_BAR_END_X &&
+                            (DrawX-HUD_ADSR_BAR_X) <
+                            (({8'd0, adsr_config[ADSR_SUSTAIN_MSB:
+                                                ADSR_SUSTAIN_LSB]} *
+                              16'd60) >> 8))
+                            {Red, Green, Blue} = COLOR_ADSR_BAR;
                     end
-                    43,44,45,46,47: begin
-                        if (DrawX >= 10'd250 && DrawX < 10'd254 &&
-                            font_pixel("R", DrawY - 10'd43, DrawX-10'd250))
-                            {Red, Green, Blue} = 12'hCDE;
-                        if (DrawX >= 10'd264 && DrawX < 10'd324 &&
-                            (DrawX-10'd264) <
-                            (({8'd0, adsr_config[31:24]} * 16'd60) >> 8))
-                            {Red, Green, Blue} = 12'h4A8;
+                    HUD_ADSR_RELEASE_Y, HUD_ADSR_RELEASE_Y + 1,
+                    HUD_ADSR_RELEASE_Y + 2, HUD_ADSR_RELEASE_Y + 3,
+                    HUD_ADSR_RELEASE_Y + 4: begin
+                        if (DrawX >= HUD_ADSR_LABEL_X &&
+                            DrawX < HUD_ADSR_LABEL_END_X &&
+                            font_pixel("R", DrawY - HUD_ADSR_RELEASE_Y,
+                                       DrawX - HUD_ADSR_LABEL_X))
+                            {Red, Green, Blue} = COLOR_TEXT;
+                        if (DrawX >= HUD_ADSR_BAR_X &&
+                            DrawX < HUD_ADSR_BAR_END_X &&
+                            (DrawX-HUD_ADSR_BAR_X) <
+                            (({8'd0, adsr_config[ADSR_RELEASE_MSB:
+                                                ADSR_RELEASE_LSB]} *
+                              16'd60) >> 8))
+                            {Red, Green, Blue} = COLOR_ADSR_BAR;
                     end
                     default: begin
                     end
                 endcase
             end
-        end else if ((DrawX >= 10'd24) && (DrawX <= 10'd407) &&
-                     (DrawY >= 10'd72) && (DrawY <= 10'd223)) begin
-            {Red, Green, Blue} = 12'h041;
-            if ((DrawY == 10'd148) ||
-                (DrawX == 10'd24) || (DrawX == 10'd407) ||
-                (DrawY == 10'd72) || (DrawY == 10'd223))
-                {Red, Green, Blue} = 12'h174;
+        end else if ((DrawX >= SCOPE_X_MIN) && (DrawX <= SCOPE_X_MAX) &&
+                     (DrawY >= SCOPE_Y_MIN) && (DrawY <= SCOPE_Y_MAX)) begin
+            {Red, Green, Blue} = COLOR_SCOPE_BACKGROUND;
+            if ((DrawY == SCOPE_CENTER_Y) ||
+                (DrawX == SCOPE_X_MIN) || (DrawX == SCOPE_X_MAX) ||
+                (DrawY == SCOPE_Y_MIN) || (DrawY == SCOPE_Y_MAX))
+                {Red, Green, Blue} = COLOR_BOX_BORDER;
             if ((DrawY >= trace_top) && (DrawY <= trace_bottom))
                 trace_pixel = 1'b1;
             if (trace_pixel)
-                {Red, Green, Blue} = 12'h5FC;
-        end else if ((DrawX >= 10'd424) && (DrawX <= 10'd615) &&
-                     (DrawY >= 10'd72) && (DrawY <= 10'd223)) begin
-            {Red, Green, Blue} = 12'h031;
-            if ((DrawX == 10'd424) || (DrawX == 10'd615) ||
-                (DrawY == 10'd72) || (DrawY == 10'd223) ||
-                (DrawY == 10'd215))
-                {Red, Green, Blue} = 12'h174;
-            else if ((DrawX >= (10'd428 + spectrum_index*24)) &&
-                     (DrawX < (10'd444 + spectrum_index*24)) &&
+                {Red, Green, Blue} = COLOR_SCOPE_TRACE;
+        end else if ((DrawX >= SPECTRUM_X_MIN) &&
+                     (DrawX <= SPECTRUM_X_MAX) &&
+                     (DrawY >= SPECTRUM_Y_MIN) &&
+                     (DrawY <= SPECTRUM_Y_MAX)) begin
+            {Red, Green, Blue} = COLOR_SPECTRUM_BACKGROUND;
+            if ((DrawX == SPECTRUM_X_MIN) || (DrawX == SPECTRUM_X_MAX) ||
+                (DrawY == SPECTRUM_Y_MIN) || (DrawY == SPECTRUM_Y_MAX) ||
+                (DrawY == SPECTRUM_BASELINE_Y))
+                {Red, Green, Blue} = COLOR_BOX_BORDER;
+            else if ((DrawX >= (SPECTRUM_BAR_X_MIN +
+                                spectrum_index*SPECTRUM_BAND_PITCH)) &&
+                     (DrawX < (SPECTRUM_BAR_X_MIN + SPECTRUM_BAR_WIDTH +
+                               spectrum_index*SPECTRUM_BAND_PITCH)) &&
                      (spectrum_level != 0) &&
                      (spectrum_peak != 0) &&
                      (DrawY >= spectrum_peak_top) &&
                      (DrawY < (spectrum_peak_top + 10'd2)))
-                {Red, Green, Blue} = 12'hFF8;
-            else if ((DrawX >= (10'd428 + spectrum_index*24)) &&
-                     (DrawX < (10'd444 + spectrum_index*24)) &&
+                {Red, Green, Blue} = COLOR_SPECTRUM_PEAK;
+            else if ((DrawX >= (SPECTRUM_BAR_X_MIN +
+                                spectrum_index*SPECTRUM_BAND_PITCH)) &&
+                     (DrawX < (SPECTRUM_BAR_X_MIN + SPECTRUM_BAR_WIDTH +
+                               spectrum_index*SPECTRUM_BAND_PITCH)) &&
                      (spectrum_level != 0) &&
                      (DrawY >= spectrum_bar_top) &&
-                     (DrawY < 10'd215)) begin
+                     (DrawY < SPECTRUM_BASELINE_Y)) begin
                 if (DrawY[2:0] == 3'd7)
-                    {Red, Green, Blue} = 12'h031;
-                else if (spectrum_segment >= 6'd48)
-                    {Red, Green, Blue} = 12'hFC0;
-                else if (spectrum_segment >= 6'd24)
-                    {Red, Green, Blue} = 12'h4F8;
+                    {Red, Green, Blue} = COLOR_SPECTRUM_BACKGROUND;
+                else if (spectrum_segment >= SPECTRUM_YELLOW_HEIGHT)
+                    {Red, Green, Blue} = COLOR_WATERFALL_GOLD;
+                else if (spectrum_segment >= SPECTRUM_GREEN_HEIGHT)
+                    {Red, Green, Blue} = COLOR_ACTIVE_GREEN;
                 else
-                    {Red, Green, Blue} = 12'h2CF;
+                    {Red, Green, Blue} = COLOR_SPECTRUM_CYAN;
             end
         end else if (waterfall_in_q &&
-                     (waterfall_x_q >= 10'd8) &&
-                     (waterfall_x_q < 10'd632) &&
-                     (waterfall_y_q >= 10'd232) &&
-                     (waterfall_y_q <= 10'd359)) begin
-            {Red, Green, Blue} = 12'h010;
+                     (waterfall_x_q >= WATERFALL_X_MIN) &&
+                     (waterfall_x_q < WATERFALL_X_END) &&
+                     (waterfall_y_q >= WATERFALL_Y_MIN) &&
+                     (waterfall_y_q <= WATERFALL_Y_MAX)) begin
+            {Red, Green, Blue} = COLOR_WATERFALL_BACKGROUND;
             if (waterfall_valid &&
                 (waterfall_key_q != waterfall_white_key_q) &&
                 (waterfall_data != 2'b00))
@@ -611,9 +781,9 @@ module piano_mapper (
                      (waterfall_white_data != 2'b00))
                 {Red, Green, Blue} =
                     waterfall_tint(waterfall_white_data, waterfall_wave);
-        end else if ((DrawY >= 10'd364) && (DrawY < 10'd460) &&
-                     (DrawX >= 10'd8) && (DrawX < 10'd632)) begin
-            if ((DrawX >= 10'd8) && (DrawX < 10'd632)) begin
+        end else if ((DrawY >= PIANO_Y_MIN) && (DrawY < PIANO_Y_END) &&
+                     (DrawX >= PIANO_X_MIN) && (DrawX < PIANO_X_END)) begin
+            if ((DrawX >= PIANO_X_MIN) && (DrawX < PIANO_X_END)) begin
                 if ((local_x >= 4'd8) && (current_black_note != 0)) begin
                     black_hit = 1'b1;
                     black_note = current_black_note;
@@ -623,23 +793,23 @@ module piano_mapper (
                     black_note = previous_black_note;
                 end
 
-                if ((DrawY < 10'd422) && black_hit) begin
+                if ((DrawY < PIANO_BLACK_KEY_END_Y) && black_hit) begin
                     if (active_keys[black_note - 7'd21])
-                        {Red, Green, Blue} = 12'hF80;
+                        {Red, Green, Blue} = COLOR_ACTIVE_KEY;
                     else
-                        {Red, Green, Blue} = 12'h111;
+                        {Red, Green, Blue} = COLOR_BLACK_KEY;
                 end else if (local_x == 0) begin
-                    {Red, Green, Blue} = 12'h444;
+                    {Red, Green, Blue} = COLOR_KEY_SEPARATOR;
                 end else if (active_keys[white_note - 7'd21]) begin
-                    {Red, Green, Blue} = 12'hF80;
+                    {Red, Green, Blue} = COLOR_ACTIVE_KEY;
                 end else begin
-                    {Red, Green, Blue} = 12'hFFF;
+                    {Red, Green, Blue} = COLOR_WHITE_KEY;
                 end
             end
         end
 
         if (blank)
-            {Red, Green, Blue} = 12'h000;
+            {Red, Green, Blue} = COLOR_BLACK;
     end
 
 endmodule

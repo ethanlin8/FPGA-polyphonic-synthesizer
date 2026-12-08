@@ -1,6 +1,6 @@
-int midpoint_demo_main(void);
+int synth_controller_main(void);
 
 int main(void)
 {
-    return midpoint_demo_main();
+    return synth_controller_main();
 }

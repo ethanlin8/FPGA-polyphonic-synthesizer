@@ -1,3 +1,5 @@
+// AXI4-Lite synth control, palette RAM, and VGA readback interface.
+// Clock domain: S_AXI_ACLK at 100 MHz. Ports: AXI slave, pixel state, synth controls.
 `timescale 1ns / 1ps
 //////////////////////////////////////////////////////////////////////////////////
 // Company: ECE-Illinois
@@ -121,6 +123,7 @@ module hdmi_text_controller_v2_0_AXI #
 );
 
 // AXI4LITE signals
+// 1. AXI Register Interface
 logic  [C_S_AXI_ADDR_WIDTH-1 : 0] 	axi_awaddr;
 logic  axi_awready;
 logic  axi_wready;
@@ -141,6 +144,31 @@ localparam integer ADDR_LSB = (C_S_AXI_DATA_WIDTH/32) + 1;
 localparam integer OPT_MEM_ADDR_BITS = 11;
 localparam integer NUM_WORDS = 1211;
 localparam integer PALETTE_ADDR = 12'h800;
+localparam integer SYNTH_REGISTER_COUNT = 15;
+localparam integer REG_ACTIVE_KEYS_LOW = 0;
+localparam integer REG_ACTIVE_KEYS_HIGH = 1;
+localparam integer REG_TUNING_FIRST = 2;
+localparam integer REG_TUNING_LAST = 9;
+localparam integer REG_VOICE_CONTROL = 10;
+localparam integer REG_MIDI_EVENT = 11;
+localparam integer REG_ADSR_CONFIG = 12;
+localparam integer REG_DISPLAY_STATUS = 13;
+localparam integer REG_SYNTH_CONTROL = 14;
+localparam integer VOICE_GATE_MSB = 7;
+localparam integer VOICE_GATE_LSB = 0;
+localparam integer WAVE_SELECT_MSB = 9;
+localparam integer WAVE_SELECT_LSB = 8;
+localparam integer WAVE_OVERRIDE_BIT = 10;
+localparam integer ECHO_ENABLE_BIT = 11;
+localparam integer FIRMWARE_STATUS_MSB = 4;
+localparam integer FIRMWARE_STATUS_LSB = 0;
+localparam integer MASTER_VOLUME_MSB = 7;
+localparam integer MASTER_VOLUME_LSB = 0;
+localparam integer ARP_MODE_MSB = 9;
+localparam integer ARP_MODE_LSB = 8;
+localparam integer ARP_RATE_MSB = 23;
+localparam integer ARP_RATE_LSB = 16;
+localparam logic [2:0] MIDI_PACKET_BYTE_STROBES = 3'b111;
 logic	 bram_rden;
 logic	 slv_reg_wren;
 logic [C_S_AXI_DATA_WIDTH-1:0]	 bram_data_out;
@@ -153,20 +181,34 @@ logic    [(C_S_AXI_DATA_WIDTH/8)-1:0] wea;
 logic [31:0] slv_regs [0:14];
 logic [OPT_MEM_ADDR_BITS:0] axi_write_word_addr;
 
-assign active_keys = {slv_regs[1], slv_regs[0]};
-assign tuning_words = {slv_regs[9], slv_regs[8], slv_regs[7], slv_regs[6],
-                       slv_regs[5], slv_regs[4], slv_regs[3], slv_regs[2]};
-assign voice_gate = slv_regs[10][7:0];
-assign wave_sel = slv_regs[10][9:8];
-assign wave_override_enable = slv_regs[10][10];
-assign echo_en = slv_regs[10][11];
-assign adsr_config = slv_regs[12];
-assign firmware_status = slv_regs[13][4:0];
-assign master_vol = slv_regs[14][7:0];
-assign arp_mode = slv_regs[14][9:8];
-assign arp_rate_div = slv_regs[14][23:16];
-assign midi_event_valid = slv_reg_wren && (axi_write_word_addr == 11) &&
-                          (S_AXI_WSTRB[2:0] == 3'b111);
+// 2. Synth register decoding and status outputs
+assign active_keys = {slv_regs[REG_ACTIVE_KEYS_HIGH],
+                      slv_regs[REG_ACTIVE_KEYS_LOW]};
+assign tuning_words = {slv_regs[REG_TUNING_LAST],
+                       slv_regs[REG_TUNING_LAST-1],
+                       slv_regs[REG_TUNING_LAST-2],
+                       slv_regs[REG_TUNING_LAST-3],
+                       slv_regs[REG_TUNING_LAST-4],
+                       slv_regs[REG_TUNING_LAST-5],
+                       slv_regs[REG_TUNING_LAST-6],
+                       slv_regs[REG_TUNING_FIRST]};
+assign voice_gate = slv_regs[REG_VOICE_CONTROL]
+                           [VOICE_GATE_MSB:VOICE_GATE_LSB];
+assign wave_sel = slv_regs[REG_VOICE_CONTROL]
+                         [WAVE_SELECT_MSB:WAVE_SELECT_LSB];
+assign wave_override_enable =
+    slv_regs[REG_VOICE_CONTROL][WAVE_OVERRIDE_BIT];
+assign echo_en = slv_regs[REG_VOICE_CONTROL][ECHO_ENABLE_BIT];
+assign adsr_config = slv_regs[REG_ADSR_CONFIG];
+assign firmware_status = slv_regs[REG_DISPLAY_STATUS]
+                                [FIRMWARE_STATUS_MSB:FIRMWARE_STATUS_LSB];
+assign master_vol = slv_regs[REG_SYNTH_CONTROL]
+                           [MASTER_VOLUME_MSB:MASTER_VOLUME_LSB];
+assign arp_mode = slv_regs[REG_SYNTH_CONTROL][ARP_MODE_MSB:ARP_MODE_LSB];
+assign arp_rate_div = slv_regs[REG_SYNTH_CONTROL][ARP_RATE_MSB:ARP_RATE_LSB];
+assign midi_event_valid =
+    slv_reg_wren && (axi_write_word_addr == REG_MIDI_EVENT) &&
+    (S_AXI_WSTRB[2:0] == MIDI_PACKET_BYTE_STROBES);
 assign midi_event_packet = S_AXI_WDATA[23:0];
 
 // I/O Connections assignments
@@ -262,6 +304,7 @@ begin
     end 
 end       
 
+// 3. AXI write handshake and mapped register writes
 // Implement memory mapped register select and write logic generation
 // The write data is accepted and written to memory mapped registers when
 // axi_awready, S_AXI_WVALID, axi_wready and S_AXI_WVALID are asserted. Write strobes are used to
@@ -298,9 +341,10 @@ begin
             slv_regs[reg_index] <= '0;
         // Attack is in milliseconds; decay and release are in 10 ms units.
         // This default is 4 ms attack, 180 ms decay, 60% sustain, 200 ms release.
-        slv_regs[12] <= 32'h14991204;
-        slv_regs[14] <= 32'h000C00B8;
-    end else if (slv_reg_wren && (axi_write_word_addr < 15)) begin
+        slv_regs[REG_ADSR_CONFIG] <= 32'h14991204;
+        slv_regs[REG_SYNTH_CONTROL] <= 32'h000C00B8;
+    end else if (slv_reg_wren &&
+                 (axi_write_word_addr < SYNTH_REGISTER_COUNT)) begin
         for (int reg_byte = 0; reg_byte < C_S_AXI_DATA_WIDTH/8; reg_byte = reg_byte + 1) begin
             if (S_AXI_WSTRB[reg_byte])
                 slv_regs[axi_write_word_addr[3:0]][(reg_byte*8) +: 8]
@@ -415,6 +459,7 @@ begin
     end
 end    
 
+// 4. AXI readback and pixel-memory interface
 // Implement memory mapped register select and read logic generation
 // Slave register read enable is asserted when valid address is available
 // and the slave is ready to accept the read address.
@@ -432,7 +477,7 @@ logic [31:0] frame_counter;
 always_comb
 begin
       // Address decoding for reading registers
-     if (axi_read_word_addr < 15)
+     if (axi_read_word_addr < SYNTH_REGISTER_COUNT)
         bram_data_out = slv_regs[axi_read_word_addr[3:0]];
      else if (axi_read_word_addr >= PALETTE_ADDR && axi_read_word_addr <= PALETTE_ADDR + 12'h007)
         bram_data_out = palette_regs[axi_read_word_addr[2:0]];

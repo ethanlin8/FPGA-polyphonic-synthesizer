@@ -24,6 +24,7 @@ The current implementation is an eight-voice hardware MIDI synthesizer with an 8
 - HDMI oscilloscope trace, waveform and polyphony indicators, ADSR bars, and firmware octave/looper status HUD.
 - Full 88-key USB and UART MIDI support. USB octave shifting reaches `OCT C0` while safely ignoring notes below MIDI 21 (A0); the upper range reaches MIDI 108 (C8).
 - USB waveform presets, live ADSR stage/value adjustment, volume, echo, sustain, arpeggiator, looper, and panic controls, plus UART MIDI CC support.
+- Startup master volume is 184/255 to preserve calibrated DAC headroom; the polyphonic output remains signed-clamped to [-26000, 26000] before the second-order Sigma-Delta DAC.
 - A PC-side Python MIDI bridge for USB MIDI controllers and MIDI files.
 - Mono synth audio is duplicated to `audio_l` and `audio_r` on `B13`/`B14`.
 
@@ -52,7 +53,7 @@ The current implementation is an eight-voice hardware MIDI synthesizer with an 8
 | `F9` / `F10` | Start/stop live MIDI recording / toggle loop playback |
 | `Backspace` | Panic: silence all voices |
 
-The USB keyboard starts at octave C4 (`MIDI 60`). HID `ErrorRollOver`/`POSTFail` reports are ignored.
+The USB keyboard starts at octave C4 (`MIDI 60`). At the lowest octave setting, `base_midi` is C0 (`12`); signed note calculation then filters notes below A0 (`MIDI 21`) instead of wrapping them. HID `ErrorRollOver`/`POSTFail` reports are ignored.
 
 ### Hardware Register Map
 
@@ -60,18 +61,19 @@ The USB keyboard starts at octave C4 (`MIDI 60`). HID `ErrorRollOver`/`POSTFail`
 |---|---|---|
 | `0x00` | `slv_reg0` | Software active-key mask bits `31..0` |
 | `0x04` | `slv_reg1` | Software active-key mask bits `63..32` |
+| `0x08..0x24` | `slv_reg2..slv_reg9` | Eight voice phase increments, one per voice |
 | `0x28` | `slv_reg10` | Waveform `[9:8]`, software override `[10]`, echo enable `[11]` |
 | `0x2C` | `slv_reg11` | Packed MIDI packet `{status, data1, data2}` |
-| `0x30` | `slv_reg12` | ADSR `[31:24]=release/10 ms`, `[23:16]=sustain`, `[15:8]=decay/10 ms`, `[7:0]=attack/ms`; synth preset is `0x14991204`, Piano preset is `0x2800B40B` |
+| `0x30` | `slv_reg12` | ADSR `[31:24]=release/10 ms`, `[23:16]=sustain`, `[15:8]=decay/10 ms`, `[7:0]=attack/ms`; default is `0x14991204`, Piano is `0x2800B40B` |
 | `0x34` | `slv_reg13` | Firmware HUD state: mode `[4:3]`, octave index `[2:0]`; C0 is octave index 0 |
 | `0x38` | `slv_reg14` | Master volume `[7:0]`, arpeggiator mode `[9:8]`, arpeggiator rate `[23:16]` |
 
-The hardware engine combines its own gated voice mask with the software mask for the HDMI piano display.
+The hardware engine combines its own gated voice mask with the software mask for the HDMI piano display. The scope sample is 8-bit unsigned offset-binary; each packed spectrum band is 6 bits (`band[k]` at `[k*6 +: 6]`). These are core readback ports, not additional AXI registers.
 
 ### Validation Status
 
 - The latest Vivado 2022.2 `hdmi_text_controller_v2_0` OOC timing report meets 100 MHz setup with WNS **+0.121 ns** and TNS **0.000 ns**.
-- The latest full-design routed build meets 100 MHz timing with setup WNS **+0.201 ns**, TNS **0.000 ns**, hold WHS **+0.026 ns**, and THS **0.000 ns** after master-volume, arpeggiator, fractional-step envelope/key-tracking, and visualizer additions.
+- The full-design routed rebuild after these refactors meets 100 MHz timing with setup WNS **+0.439 ns**, TNS **0.000 ns**, hold WHS **+0.021 ns**, and THS **0.000 ns**.
 - Standalone RTL/XSim regressions cover Piano and HUD rendering, constant-color waterfall ribbons, silent spectrum caps, volume tap isolation, UP/DOWN arpeggiation, C4/F#5/idle 7-segment decode, and RGB PWM.
 - The spectrum pixel regression feeds C2 and C7 tones through the filter bank and verifies bass pixels at the leftmost bar and treble pixels at the rightmost bar.
 - A clean MicroBlaze `synth_app.elf` build from current firmware sources succeeds using the generated MicroBlaze compile/link flags.
@@ -101,25 +103,48 @@ and are scaled into the live 8-bit ADSR register bytes.
 
 ---
 
-## Repository Structure
+## Repository & File Overview
 
 ```text
 FPGA-polyphonic-synthesizer/
-├── hw/                     # [TRACKED] SystemVerilog/Verilog RTL, testbenches, constraints (.xdc)
-├── ip_repo/                # [TRACKED] Custom AXI IP repositories (e.g., hdmi_text_controller)
+├── hw/design/
+│   ├── mb_usb_hdmi_top.sv             # Board-level MicroBlaze/USB/HDMI top integration
+│   ├── piano_mapper.sv                # Board design's legacy HUD/scope/spectrum/piano renderer
+│   └── poly_synth_core.sv             # Mirrored eight-voice audio core (kept byte-identical to IP copy)
+├── ip_repo/hdmi_text_controller_1_1/src/
+│   ├── hdmi_text_controller_v2_0.sv   # AXI peripheral wrapper and pixel pipeline integration
+│   ├── hdmi_text_controller_v2_0_AXI.sv # AXI4-Lite registers, palette RAM, and VGA readback
+│   ├── piano_mapper.sv                # Packaged HUD, oscilloscope, spectrum, waterfall, and piano renderer
+│   ├── poly_synth_core.sv             # Eight-voice wavetable, ADSR, mixer, echo, and Sigma-Delta audio
+│   ├── midi_synth_engine.sv           # MIDI FIFO, voice allocation, and note/control handling
+│   ├── VGA_controller.sv              # VGA timing and pixel coordinates
+│   ├── Color_Mapper.sv                # Text/palette pixel color selection
+│   ├── font_rom.sv                    # On-screen character glyph data
+│   └── hdmi_text_controller_v2_0_tb.sv # AXI peripheral simulation testbench
+├── ip_repo/hdmi_text_controller_1_1/drivers/hdmi_text_controller_v1_0/src/
+│   ├── hdmi_text_controller.c         # Generated-style standalone peripheral driver
+│   └── hdmi_text_controller.h         # Peripheral driver declarations
 ├── sw/
-│   ├── src/                # [TRACKED] MicroBlaze C/C++ application sources (.c, .h)
-│   └── workspace/          # [IGNORED] Local Vitis workspace, BSPs, and .elf binaries
-├── scripts/
-│   ├── recreate.tcl        # [TRACKED] Vivado project & Block Design blueprint (2022.2)
-│   ├── build_hw.tcl        # [TRACKED] Full hardware rebuild + timing check + local .xsa export
-│   ├── rebuild_hw.tcl      # [TRACKED] Fast incremental RTL build + timing check + local .xsa export
-│   ├── build_sw.tcl        # [TRACKED] Full Vitis platform + application workspace build
-│   ├── rebuild_app.tcl     # [TRACKED] Fast incremental C build + board programming
-│   ├── program_board.tcl   # [TRACKED] JTAG bitstream + MicroBlaze .elf flashing script
-│   └── run.tcl             # [TRACKED] Full software rebuild + board programming (build_sw + program_board)
-├── export/                 # [IGNORED] Locally generated .xsa hardware handoff (with bitstream)
-└── build/                  # [IGNORED] Local Vivado project (build/<project_name>/*.xpr) & outputs
+│   ├── src/
+│   │   ├── main.c                     # C runtime entry point
+│   │   ├── synth_controller.c         # USB keyboard, UART MIDI, HUD, preset, ADSR, and looper control
+│   │   ├── synth_hw.h                 # Shared AXI, MIDI, ADSR, preset, and USB HID definitions
+│   │   ├── midi_engine.c              # AXI register writes and MIDI event helpers
+│   │   ├── midi_engine.h              # MIDI engine API and ADSR presets
+│   │   └── lw_usb/
+│   │       ├── HID.c                  # Boot-keyboard reports and HID device handling
+│   │       ├── MAX3421E.c             # MAX3421E USB host controller driver
+│   │       └── transfer.c             # USB host transfer primitives
+│   └── workspace/                     # [IGNORED] Local Vitis workspace, BSPs, and .elf binaries
+├── tests/
+│   ├── audio_profile_regression_tb.sv # Waveform, ADSR, and output level regression
+│   ├── mixer_attack_regression_tb.sv  # Polyphonic mixer and attack accent regression
+│   ├── rtl_visual_regression_tb.sv    # HUD, waterfall, envelope, and analyzer regression
+│   ├── spectrum_orientation_tb.sv     # Bass-to-treble spectrum ordering regression
+│   └── rtl_board_io_tb.sv             # Board-facing audio/display I/O regression
+├── scripts/                            # Vivado/Vitis rebuild, program, and MIDI bridge scripts
+├── export/                             # [IGNORED] Generated .xsa handoff (with bitstream)
+└── build/                              # [IGNORED] Generated Vivado project and implementation reports
 ```
 
 ---

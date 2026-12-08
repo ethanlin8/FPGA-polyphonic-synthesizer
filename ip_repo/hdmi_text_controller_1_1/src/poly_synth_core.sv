@@ -1,3 +1,5 @@
+// Eight-voice audio engine and visualizer readback generation.
+// Clock domain: Clk at 100 MHz. Ports: tuning/voice controls, audio, scope, spectrum.
 module poly_synth_core (
     input  logic         Clk,
     input  logic         Reset,
@@ -19,6 +21,10 @@ module poly_synth_core (
     output logic         audio_out
 );
 
+    localparam logic [15:0] DAC_CLAMP_LIMIT = 16'd26000;
+    localparam logic signed [15:0] DAC_CLAMP_NEGATIVE = -16'sd26000;
+
+    // Phase accumulators, waveform samples, and registered piano partials.
     logic [31:0] phase_acc [0:7];
     logic signed [15:0] sine_rom [0:255];
     logic signed [15:0] voice_wave [0:7];
@@ -168,6 +174,7 @@ module poly_synth_core (
     logic [7:0] spec_band_gain_reg;
     logic [17:0] spec_decay_counter;
 
+    // 3. Exponential ADSR & Piano Key-Tracking
     localparam logic [2:0] ENV_IDLE = 3'd0;
     localparam logic [2:0] ENV_ATTACK = 3'd1;
     localparam logic [2:0] ENV_DECAY = 3'd2;
@@ -245,6 +252,7 @@ module poly_synth_core (
         end
     endfunction
 
+    // 2. Phase Accumulators & Waveforms
     initial begin
         sine_rom[0] = 16'sd0;
         sine_rom[1] = 16'sd804;
@@ -504,6 +512,7 @@ module poly_synth_core (
         sine_rom[255] = -16'sd804;
     end
 
+    // ADSR timing/key tracking and spectrum filter-bank next-state values.
     always_comb begin
         attack_units = (adsr_config[7:0] == 0) ? 8'd1 : adsr_config[7:0];
         decay_units = (adsr_config[15:8] == 0) ? 8'd1 : adsr_config[15:8];
@@ -743,6 +752,7 @@ module poly_synth_core (
             err = err_wide[17:0];
     end
 
+    // Oscilloscope sample capture.
     always_ff @(posedge Clk) begin
         if (Reset) begin
             scope_sample <= 8'h80;
@@ -754,6 +764,7 @@ module poly_synth_core (
         end
     end
 
+    // 5. 8-Band Spectrum Analyzer
     always_ff @(posedge Clk) begin
         if (Reset) begin
             spec_sample_reg <= 0;
@@ -843,6 +854,7 @@ module poly_synth_core (
         end
     end
 
+    // 2. Phase Accumulators & Waveforms; per-voice envelope state.
     always_ff @(posedge Clk) begin
         if (Reset) begin
             envelope_clock_divider <= 0;
@@ -1135,6 +1147,7 @@ module poly_synth_core (
         end
     end
 
+    // 4. Polyphonic Mixer & Sigma-Delta DAC input scaling.
     always_ff @(posedge Clk) begin
         if (Reset) begin
             clipped_sample <= 20'sd0;
@@ -1186,13 +1199,13 @@ module poly_synth_core (
                 if (volume_bit == 3'd7) begin
                     volume_busy <= 0;
                     if (volume_sign) begin
-                        if (volume_result_magnitude >= 16'd26000)
-                            audio_sample_reg <= -16'sd26000;
+                        if (volume_result_magnitude >= DAC_CLAMP_LIMIT)
+                            audio_sample_reg <= DAC_CLAMP_NEGATIVE;
                         else
                             audio_sample_reg <=
                                 -$signed({1'b0, volume_result_magnitude});
-                    end else if (volume_result_magnitude >= 16'd26000)
-                        audio_sample_reg <= 16'sd26000;
+                    end else if (volume_result_magnitude >= DAC_CLAMP_LIMIT)
+                        audio_sample_reg <= DAC_CLAMP_LIMIT;
                     else
                         audio_sample_reg <=
                             $signed(volume_result_magnitude);
@@ -1203,6 +1216,7 @@ module poly_synth_core (
         end
     end
 
+    // 4. Polyphonic Mixer & Sigma-Delta DAC echo path.
     always_ff @(posedge Clk) begin
         if (Reset) begin
             echo_ptr <= 0;
@@ -1259,6 +1273,7 @@ module poly_synth_core (
         end
     end
 
+    // 4. Second-order Sigma-Delta modulator.
     always_ff @(posedge Clk) begin
         if (Reset) begin
             e1 <= 0;

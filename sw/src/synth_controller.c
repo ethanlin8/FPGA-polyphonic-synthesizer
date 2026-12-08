@@ -15,6 +15,7 @@
 #include "xtmrctr.h"
 
 #include "midi_engine.h"
+#include "synth_hw.h"
 
 typedef struct {
     uint32_t delta_ms;
@@ -35,14 +36,8 @@ typedef struct {
 #elif defined(XPAR_UARTLITE_0_BASEADDR)
 #define MIDI_UART_BASEADDR XPAR_UARTLITE_0_BASEADDR
 #else
-#define MIDI_UART_BASEADDR 0x40600000U
+#define MIDI_UART_BASEADDR SYNTH_UART_DEFAULT_BASEADDR
 #endif
-#define UART_RX_FIFO_OFFSET 0x00U
-#define UART_STATUS_OFFSET  0x08U
-#define UART_RX_VALID       0x01U
-#define MIDI_LOOP_MAX_EVENTS 256U
-#define NO_NOTE 0xFFU
-
 extern HID_DEVICE hid_device;
 extern XTmrCtr Usb_timer;
 
@@ -54,7 +49,7 @@ static uint32_t previous_timer_ticks;
 static uint64_t elapsed_timer_ticks;
 static uint8_t timer_sample_initialized;
 
-static midi_event_t loop_events[MIDI_LOOP_MAX_EVENTS];
+static midi_event_t loop_events[SYNTH_LOOP_MAX_EVENTS];
 static uint16_t loop_event_count;
 static uint16_t loop_record_index;
 static uint32_t loop_record_last_ms;
@@ -63,12 +58,13 @@ static uint32_t loop_next_event_ms;
 static uint8_t loop_recording;
 static uint8_t loop_playing;
 
-static uint8_t last_display_status = 0xFFU;
+static uint8_t last_display_status = SYNTH_STATUS_UNINITIALIZED;
 
-static uint8_t previous_usb_notes[6] = {
-    NO_NOTE, NO_NOTE, NO_NOTE, NO_NOTE, NO_NOTE, NO_NOTE
+static uint8_t previous_usb_notes[SYNTH_USB_KEY_SLOTS] = {
+    SYNTH_NO_NOTE, SYNTH_NO_NOTE, SYNTH_NO_NOTE,
+    SYNTH_NO_NOTE, SYNTH_NO_NOTE, SYNTH_NO_NOTE
 };
-static uint8_t previous_keycodes[6];
+static uint8_t previous_keycodes[SYNTH_USB_KEY_SLOTS];
 static uint8_t keyboard_echo_enabled;
 static uint8_t virtual_sustain_enabled;
 static uint8_t current_arp_mode;
@@ -97,23 +93,25 @@ static uint32_t now_ms(void)
 
 static uint8_t time_reached(uint32_t now, uint32_t deadline)
 {
-    return (uint32_t)(now - deadline) < 0x80000000U;
+    return (uint32_t)(now - deadline) < SYNTH_TIMER_HALF_RANGE;
 }
 
-static void update_display_status(unsigned int octave_base)
+static void synth_update_hud(unsigned int octave_base)
 {
-    uint8_t mode = 0U;
+    uint8_t mode = SYNTH_DISPLAY_MODE_IDLE;
     uint8_t octave_index;
     uint8_t status;
 
     if (loop_recording)
-        mode = 2U;
+        mode = SYNTH_DISPLAY_MODE_RECORDING;
     else if (loop_playing)
-        mode = 3U;
+        mode = SYNTH_DISPLAY_MODE_LOOP;
 
-    octave_index = (octave_base >= 12U) ?
-                   (uint8_t)((octave_base - 12U) / 12U) : 0U;
-    status = (uint8_t)((mode << 3) | (octave_index & 0x07U));
+    octave_index = (octave_base >= SYNTH_OCTAVE_LOWEST_BASE) ?
+                   (uint8_t)((octave_base - SYNTH_OCTAVE_LOWEST_BASE) /
+                             SYNTH_OCTAVE_SEMITONES) : 0U;
+    status = (uint8_t)((mode << SYNTH_DISPLAY_MODE_SHIFT) |
+                       (octave_index & SYNTH_DISPLAY_OCTAVE_MASK));
     if (status != last_display_status) {
         midi_engine_set_display_status(octave_index, mode);
         last_display_status = status;
@@ -123,7 +121,7 @@ static void update_display_status(unsigned int octave_base)
 static uint8_t key_was_held(uint8_t keycode)
 {
     unsigned int i;
-    for (i = 0; i < 6U; ++i) {
+    for (i = 0; i < SYNTH_USB_KEY_SLOTS; ++i) {
         if (previous_keycodes[i] == keycode)
             return 1U;
     }
@@ -133,32 +131,33 @@ static uint8_t key_was_held(uint8_t keycode)
 static int keycode_to_note_offset(BYTE keycode)
 {
     switch (keycode) {
-    case 0x04: return 0;  /* A */
-    case 0x1A: return 1;  /* W */
-    case 0x16: return 2;  /* S */
-    case 0x08: return 3;  /* E */
-    case 0x07: return 4;  /* D */
-    case 0x09: return 5;  /* F */
-    case 0x17: return 6;  /* T */
-    case 0x0A: return 7;  /* G */
-    case 0x1C: return 8;  /* Y */
-    case 0x0B: return 9;  /* H */
-    case 0x18: return 10; /* U */
-    case 0x0D: return 11; /* J */
-    case 0x0E: return 12; /* K */
-    case 0x12: return 13; /* O */
-    case 0x0F: return 14; /* L */
-    case 0x13: return 15; /* P */
-    case 0x33: return 16; /* ; */
-    case 0x34: return 17; /* ' */
+    case SYNTH_HID_KEY_A: return 0;
+    case SYNTH_HID_KEY_W: return 1;
+    case SYNTH_HID_KEY_S: return 2;
+    case SYNTH_HID_KEY_E: return 3;
+    case SYNTH_HID_KEY_D: return 4;
+    case SYNTH_HID_KEY_F: return 5;
+    case SYNTH_HID_KEY_T: return 6;
+    case SYNTH_HID_KEY_G: return 7;
+    case SYNTH_HID_KEY_Y: return 8;
+    case SYNTH_HID_KEY_H: return 9;
+    case SYNTH_HID_KEY_U: return 10;
+    case SYNTH_HID_KEY_J: return 11;
+    case SYNTH_HID_KEY_K: return 12;
+    case SYNTH_HID_KEY_O: return 13;
+    case SYNTH_HID_KEY_L: return 14;
+    case SYNTH_HID_KEY_P: return 15;
+    case SYNTH_HID_KEY_SEMICOLON: return 16;
+    case SYNTH_HID_KEY_APOSTROPHE: return 17;
     default:   return -1;
     }
 }
 
-static uint8_t note_in_list(const uint8_t notes[6], uint8_t note)
+static uint8_t note_in_list(const uint8_t notes[SYNTH_USB_KEY_SLOTS],
+                            uint8_t note)
 {
     unsigned int i;
-    for (i = 0; i < 6U; ++i) {
+    for (i = 0; i < SYNTH_USB_KEY_SLOTS; ++i) {
         if (notes[i] == note)
             return 1U;
     }
@@ -169,13 +168,17 @@ static void set_adsr_stage_value(uint8_t stage, uint8_t value)
 {
     uint32_t config = midi_engine_get_adsr_config();
     if (stage == 0U)
-        config = (config & 0xFFFFFF00U) | value;
+        config = (config & ~SYNTH_ADSR_ATTACK_MASK) |
+                 ((uint32_t)value << SYNTH_ADSR_ATTACK_SHIFT);
     else if (stage == 1U)
-        config = (config & 0xFFFF00FFU) | ((uint32_t)value << 8);
+        config = (config & ~SYNTH_ADSR_DECAY_MASK) |
+                 ((uint32_t)value << SYNTH_ADSR_DECAY_SHIFT);
     else if (stage == 2U)
-        config = (config & 0xFF00FFFFU) | ((uint32_t)value << 16);
+        config = (config & ~SYNTH_ADSR_SUSTAIN_MASK) |
+                 ((uint32_t)value << SYNTH_ADSR_SUSTAIN_SHIFT);
     else
-        config = (config & 0x00FFFFFFU) | ((uint32_t)value << 24);
+        config = (config & ~SYNTH_ADSR_RELEASE_MASK) |
+                 ((uint32_t)value << SYNTH_ADSR_RELEASE_SHIFT);
     midi_engine_set_adsr_config(config);
 }
 
@@ -183,12 +186,16 @@ static uint8_t get_adsr_stage_value(uint8_t stage)
 {
     uint32_t config = midi_engine_get_adsr_config();
     if (stage == 0U)
-        return (uint8_t)(config & 0xFFU);
+        return (uint8_t)((config >> SYNTH_ADSR_ATTACK_SHIFT) &
+                         SYNTH_ADSR_BYTE_MASK);
     if (stage == 1U)
-        return (uint8_t)((config >> 8) & 0xFFU);
+        return (uint8_t)((config >> SYNTH_ADSR_DECAY_SHIFT) &
+                         SYNTH_ADSR_BYTE_MASK);
     if (stage == 2U)
-        return (uint8_t)((config >> 16) & 0xFFU);
-    return (uint8_t)((config >> 24) & 0xFFU);
+        return (uint8_t)((config >> SYNTH_ADSR_SUSTAIN_SHIFT) &
+                         SYNTH_ADSR_BYTE_MASK);
+    return (uint8_t)((config >> SYNTH_ADSR_RELEASE_SHIFT) &
+                     SYNTH_ADSR_BYTE_MASK);
 }
 
 static void adjust_live_adsr(int delta)
@@ -206,7 +213,7 @@ static void record_note_event(uint8_t status, uint8_t note, uint8_t velocity)
     uint32_t now;
     uint16_t index;
 
-    if (!loop_recording || loop_record_index >= MIDI_LOOP_MAX_EVENTS)
+    if (!loop_recording || loop_record_index >= SYNTH_LOOP_MAX_EVENTS)
         return;
 
     now = now_ms();
@@ -223,47 +230,49 @@ static void record_note_event(uint8_t status, uint8_t note, uint8_t velocity)
 static void send_live_note_on(uint8_t note, uint8_t velocity)
 {
     midi_note_on(note, velocity);
-    record_note_event(0x90U, note, velocity);
+    record_note_event(SYNTH_MIDI_NOTE_ON, note, velocity);
 }
 
 static void send_live_note_off(uint8_t note)
 {
     midi_note_off(note);
-    record_note_event(0x80U, note, 0U);
+    record_note_event(SYNTH_MIDI_NOTE_OFF, note, 0U);
 }
 
-static void update_usb_notes(const uint8_t current_notes[6])
+static void update_usb_notes(const uint8_t current_notes[SYNTH_USB_KEY_SLOTS])
 {
     unsigned int i;
 
-    for (i = 0; i < 6U; ++i) {
-        if (current_notes[i] != NO_NOTE &&
+    for (i = 0; i < SYNTH_USB_KEY_SLOTS; ++i) {
+        if (current_notes[i] != SYNTH_NO_NOTE &&
             !note_in_list(previous_usb_notes, current_notes[i]))
             send_live_note_on(current_notes[i], 100U);
     }
-    for (i = 0; i < 6U; ++i) {
-        if (previous_usb_notes[i] != NO_NOTE &&
+    for (i = 0; i < SYNTH_USB_KEY_SLOTS; ++i) {
+        if (previous_usb_notes[i] != SYNTH_NO_NOTE &&
             !note_in_list(current_notes, previous_usb_notes[i]))
             send_live_note_off(previous_usb_notes[i]);
     }
-    for (i = 0; i < 6U; ++i)
+    for (i = 0; i < SYNTH_USB_KEY_SLOTS; ++i)
         previous_usb_notes[i] = current_notes[i];
 }
 
 static void collect_usb_notes(const BOOT_KBD_REPORT *report,
                               unsigned int octave_base,
-                              uint8_t notes[6])
+                              uint8_t notes[SYNTH_USB_KEY_SLOTS])
 {
     unsigned int i;
     int note_offset;
     int midi_note;
 
-    for (i = 0; i < 6U; ++i) {
-        notes[i] = NO_NOTE;
+    for (i = 0; i < SYNTH_USB_KEY_SLOTS; ++i) {
+        notes[i] = SYNTH_NO_NOTE;
         note_offset = keycode_to_note_offset(report->keycode[i]);
         if (note_offset >= 0) {
             midi_note = (int)octave_base + note_offset;
-            if (midi_note >= 21 && midi_note <= 108)
+            /* Signed arithmetic rejects keys below A0 (MIDI 21) at OCT C0. */
+            if (midi_note >= SYNTH_PIANO_FIRST_MIDI_NOTE &&
+                midi_note <= SYNTH_PIANO_LAST_MIDI_NOTE)
                 notes[i] = (uint8_t)midi_note;
         }
     }
@@ -329,17 +338,17 @@ static void service_loop(void)
     }
 }
 
-static void parse_midi_byte(uint8_t byte)
+static void synth_handle_midi_byte(uint8_t byte)
 {
     uint8_t message;
     uint8_t status;
     uint8_t needed;
 
-    if (byte >= 0xF8U)
+    if (byte >= SYNTH_MIDI_REALTIME_MIN)
         return;
-    if (byte & 0x80U) {
+    if (byte & SYNTH_MIDI_STATUS_FLAG) {
         midi_data_count = 0;
-        if (byte >= 0xF0U) {
+        if (byte >= SYNTH_MIDI_SYSTEM_STATUS) {
             midi_running_status = 0;
             return;
         }
@@ -350,16 +359,17 @@ static void parse_midi_byte(uint8_t byte)
     status = midi_running_status;
     if (status == 0U)
         return;
-    message = status & 0xF0U;
-    needed = ((message == 0xC0U) || (message == 0xD0U)) ? 1U : 2U;
+    message = status & SYNTH_MIDI_CHANNEL_MASK;
+    needed = ((message == SYNTH_MIDI_PROGRAM_CHANGE) ||
+              (message == SYNTH_MIDI_CHANNEL_PRESSURE)) ? 1U : 2U;
 
     if (midi_data_count == 0U) {
-        midi_data1 = byte & 0x7FU;
+        midi_data1 = byte & SYNTH_MIDI_DATA_MASK;
         midi_data_count = 1U;
         if (needed == 1U) {
-            if (message == 0xC0U) {
+            if (message == SYNTH_MIDI_PROGRAM_CHANGE) {
                 midi_engine_use_midi_program();
-                if (midi_data1 == 3U) {
+                if (midi_data1 == SYNTH_MIDI_PROGRAM_PIANO) {
                     midi_engine_set_adsr_config(MIDI_ADSR_PIANO_CONFIG);
                     midi_engine_set_echo_enabled(0U);
                     keyboard_echo_enabled = 0;
@@ -374,57 +384,67 @@ static void parse_midi_byte(uint8_t byte)
     }
 
     midi_data_count = 0U;
-    if (message == 0x80U) {
+    if (message == SYNTH_MIDI_NOTE_OFF) {
         midi_note_off(midi_data1);
-        record_note_event(0x80U, midi_data1, byte & 0x7FU);
-    } else if (message == 0x90U) {
-        if ((byte & 0x7FU) == 0U) {
+        record_note_event(SYNTH_MIDI_NOTE_OFF, midi_data1,
+                          byte & SYNTH_MIDI_DATA_MASK);
+    } else if (message == SYNTH_MIDI_NOTE_ON) {
+        if ((byte & SYNTH_MIDI_DATA_MASK) == 0U) {
             midi_note_off(midi_data1);
-            record_note_event(0x80U, midi_data1, 0U);
+            record_note_event(SYNTH_MIDI_NOTE_OFF, midi_data1, 0U);
         } else {
-            midi_note_on(midi_data1, byte & 0x7FU);
-            record_note_event(0x90U, midi_data1, byte & 0x7FU);
+            midi_note_on(midi_data1, byte & SYNTH_MIDI_DATA_MASK);
+            record_note_event(SYNTH_MIDI_NOTE_ON, midi_data1,
+                              byte & SYNTH_MIDI_DATA_MASK);
         }
-    } else if (message == 0xB0U) {
-        if (midi_data1 == 120U || midi_data1 == 123U)
+    } else if (message == SYNTH_MIDI_CONTROL_CHANGE) {
+        if (midi_data1 == SYNTH_MIDI_CC_ALL_SOUND_OFF ||
+            midi_data1 == SYNTH_MIDI_CC_ALL_NOTES_OFF)
             midi_all_notes_off();
-        else if (midi_data1 == 7U) {
-            uint16_t volume = (uint16_t)(byte & 0x7FU);
+        else if (midi_data1 == SYNTH_MIDI_CC_VOLUME) {
+            uint16_t volume = (uint16_t)(byte & SYNTH_MIDI_DATA_MASK);
             midi_engine_set_master_volume(
                 (uint8_t)((volume * 255U + 63U) / 127U));
-        } else if (midi_data1 == 14U) {
-            current_arp_mode = (byte & 0x7FU) >> 5;
+        } else if (midi_data1 == SYNTH_MIDI_CC_ARPEGGIATOR) {
+            current_arp_mode = (byte & SYNTH_MIDI_DATA_MASK) >> 5;
             midi_engine_set_arp_mode(current_arp_mode);
-        } else if (midi_data1 == 73U) {
+        } else if (midi_data1 == SYNTH_MIDI_CC_ATTACK) {
             uint8_t attack =
-                (uint8_t)(((uint16_t)(byte & 0x7FU) * 255U + 63U) / 127U);
+                (uint8_t)(((uint16_t)(byte & SYNTH_MIDI_DATA_MASK) *
+                           255U + 63U) / 127U);
             set_adsr_stage_value(0U, attack);
-        } else if (midi_data1 == 75U) {
+        } else if (midi_data1 == SYNTH_MIDI_CC_DECAY) {
             uint8_t decay =
-                (uint8_t)(((uint16_t)(byte & 0x7FU) * 255U + 63U) / 127U);
+                (uint8_t)(((uint16_t)(byte & SYNTH_MIDI_DATA_MASK) *
+                           255U + 63U) / 127U);
             set_adsr_stage_value(1U, decay);
-        } else if (midi_data1 == 79U) {
+        } else if (midi_data1 == SYNTH_MIDI_CC_SUSTAIN_LEVEL) {
             uint8_t sustain =
-                (uint8_t)(((uint16_t)(byte & 0x7FU) * 255U + 63U) / 127U);
+                (uint8_t)(((uint16_t)(byte & SYNTH_MIDI_DATA_MASK) *
+                           255U + 63U) / 127U);
             set_adsr_stage_value(2U, sustain);
-        } else if (midi_data1 == 72U) {
+        } else if (midi_data1 == SYNTH_MIDI_CC_RELEASE) {
             uint8_t release =
-                (uint8_t)(((uint16_t)(byte & 0x7FU) * 255U + 63U) / 127U);
+                (uint8_t)(((uint16_t)(byte & SYNTH_MIDI_DATA_MASK) *
+                           255U + 63U) / 127U);
             set_adsr_stage_value(3U, release);
         } else {
-            midi_send_packet(status, midi_data1, byte & 0x7FU);
+            midi_send_packet(status, midi_data1,
+                             byte & SYNTH_MIDI_DATA_MASK);
         }
-    } else if (message == 0xE0U) {
-        midi_pitch_bend((uint16_t)(((byte & 0x7FU) << 7) | midi_data1));
+    } else if (message == SYNTH_MIDI_PITCH_BEND) {
+        midi_pitch_bend((uint16_t)(((byte & SYNTH_MIDI_DATA_MASK) << 7) |
+                                   midi_data1));
     }
 }
 
 static void service_uart_midi(void)
 {
-    while ((Xil_In32(MIDI_UART_BASEADDR + UART_STATUS_OFFSET) &
-            UART_RX_VALID) != 0U) {
-        parse_midi_byte(
-            (uint8_t)Xil_In32(MIDI_UART_BASEADDR + UART_RX_FIFO_OFFSET));
+    while ((Xil_In32(MIDI_UART_BASEADDR + SYNTH_UART_STATUS_OFFSET) &
+            SYNTH_UART_RX_VALID) != 0U) {
+        synth_handle_midi_byte(
+            (uint8_t)Xil_In32(MIDI_UART_BASEADDR +
+                              SYNTH_UART_RX_FIFO_OFFSET));
     }
 }
 
@@ -432,7 +452,7 @@ static BYTE get_keyboard_device(void)
 {
     BYTE i;
     BYTE rcode;
-    BYTE device = 0xFF;
+    BYTE device = SYNTH_USB_NO_DEVICE;
     BYTE tmpbyte;
     DEV_RECORD *entry;
 
@@ -455,86 +475,102 @@ static BYTE get_keyboard_device(void)
     return device;
 }
 
-static void service_keyboard_controls(const BOOT_KBD_REPORT *report)
+static void synth_apply_preset(uint8_t preset)
+{
+    const char *name;
+
+    midi_engine_set_waveform(preset);
+    midi_engine_set_adsr_config(
+        (preset == SYNTH_PRESET_ACOUSTIC_PIANO) ?
+        MIDI_ADSR_PIANO_CONFIG : MIDI_ADSR_DEFAULT_CONFIG);
+    midi_engine_set_echo_enabled(0U);
+    keyboard_echo_enabled = 0U;
+
+    switch (preset) {
+    case SYNTH_PRESET_SINE:
+        name = "Sine";
+        break;
+    case SYNTH_PRESET_SAWTOOTH:
+        name = "Sawtooth";
+        break;
+    case SYNTH_PRESET_SQUARE:
+        name = "Square";
+        break;
+    default:
+        name = "Acoustic Piano";
+        break;
+    }
+    xil_printf("Waveform: %s\r\n", name);
+}
+
+static void synth_handle_usb_controls(const BOOT_KBD_REPORT *report)
 {
     BYTE keycode;
     unsigned int i;
     uint8_t down;
 
-    for (i = 0; i < 6U; ++i) {
+    for (i = 0; i < SYNTH_USB_KEY_SLOTS; ++i) {
         keycode = report->keycode[i];
         down = key_was_held(keycode);
-        if (keycode == 0x1EU && !down) {
-            midi_engine_set_waveform(0U);
-            midi_engine_set_adsr_config(MIDI_ADSR_DEFAULT_CONFIG);
-            midi_engine_set_echo_enabled(0U);
-            keyboard_echo_enabled = 0;
-            xil_printf("Waveform: Sine\r\n");
-        } else if (keycode == 0x1FU && !down) {
-            midi_engine_set_waveform(1U);
-            midi_engine_set_adsr_config(MIDI_ADSR_DEFAULT_CONFIG);
-            midi_engine_set_echo_enabled(0U);
-            keyboard_echo_enabled = 0;
-            xil_printf("Waveform: Sawtooth\r\n");
-        } else if (keycode == 0x20U && !down) {
-            midi_engine_set_waveform(2U);
-            midi_engine_set_adsr_config(MIDI_ADSR_DEFAULT_CONFIG);
-            midi_engine_set_echo_enabled(0U);
-            keyboard_echo_enabled = 0;
-            xil_printf("Waveform: Square\r\n");
-        } else if (keycode == 0x21U && !down) {
-            midi_engine_set_waveform(3U);
-            midi_engine_set_adsr_config(MIDI_ADSR_PIANO_CONFIG);
-            midi_engine_set_echo_enabled(0U);
-            keyboard_echo_enabled = 0;
-            xil_printf("Waveform: Acoustic Piano\r\n");
-        } else if (keycode == 0x22U && !down) {
+        if (keycode == SYNTH_HID_KEY_1 && !down) {
+            synth_apply_preset(SYNTH_PRESET_SINE);
+        } else if (keycode == SYNTH_HID_KEY_2 && !down) {
+            synth_apply_preset(SYNTH_PRESET_SAWTOOTH);
+        } else if (keycode == SYNTH_HID_KEY_3 && !down) {
+            synth_apply_preset(SYNTH_PRESET_SQUARE);
+        } else if (keycode == SYNTH_HID_KEY_4 && !down) {
+            synth_apply_preset(SYNTH_PRESET_ACOUSTIC_PIANO);
+        } else if (keycode == SYNTH_HID_KEY_5 && !down) {
             keyboard_echo_enabled = !keyboard_echo_enabled;
             midi_engine_set_echo_enabled(keyboard_echo_enabled);
             xil_printf("Echo: %s\r\n",
                        keyboard_echo_enabled ? "on" : "off");
-        } else if (keycode == 0x23U && !down) {
+        } else if (keycode == SYNTH_HID_KEY_6 && !down) {
             virtual_sustain_enabled = !virtual_sustain_enabled;
-            midi_send_packet(0xB0U, 64U,
+            midi_send_packet(SYNTH_MIDI_CONTROL_CHANGE,
+                             SYNTH_MIDI_CC_SUSTAIN,
                              virtual_sustain_enabled ? 127U : 0U);
             xil_printf("Sustain pedal: %s\r\n",
                        virtual_sustain_enabled ? "on" : "off");
-        } else if (keycode == 0x2BU && !down) {
-            current_arp_mode = (current_arp_mode + 1U) & 0x03U;
+        } else if (keycode == SYNTH_HID_KEY_TAB && !down) {
+            current_arp_mode =
+                (current_arp_mode + 1U) & SYNTH_CONTROL_VALUE_MASK;
             midi_engine_set_arp_mode(current_arp_mode);
             xil_printf("Arpeggiator: %s\r\n",
                        current_arp_mode == 0U ? "off" :
                        current_arp_mode == 1U ? "up" :
                        current_arp_mode == 2U ? "down" : "up-down");
-        } else if (keycode == 0x35U && !down) {
-            adsr_stage = (adsr_stage + 1U) & 0x03U;
+        } else if (keycode == SYNTH_HID_KEY_BACKTICK && !down) {
+            /* Backtick cycles which ADSR byte the +/- controls edit. */
+            adsr_stage = (adsr_stage + 1U) & SYNTH_CONTROL_VALUE_MASK;
             xil_printf("ADSR edit: %c\r\n",
                        adsr_stage == 0U ? 'A' :
                        adsr_stage == 1U ? 'D' :
                        adsr_stage == 2U ? 'S' : 'R');
-        } else if (keycode == 0x2DU && !down) {
+        } else if (keycode == SYNTH_HID_KEY_MINUS && !down) {
             adjust_live_adsr(-6);
-        } else if (keycode == 0x2EU && !down) {
+        } else if (keycode == SYNTH_HID_KEY_EQUALS && !down) {
             adjust_live_adsr(6);
-        } else if (keycode == 0x44U && !down) {
+        } else if (keycode == SYNTH_HID_KEY_F11 && !down) {
             uint8_t volume = midi_engine_get_master_volume();
             volume = (volume > 15U) ? (uint8_t)(volume - 15U) : 0U;
             midi_engine_set_master_volume(volume);
             xil_printf("Master volume: %u\r\n", volume);
-        } else if (keycode == 0x45U && !down) {
+        } else if (keycode == SYNTH_HID_KEY_F12 && !down) {
             uint16_t volume =
                 (uint16_t)midi_engine_get_master_volume() + 15U;
             if (volume > 255U)
                 volume = 255U;
             midi_engine_set_master_volume((uint8_t)volume);
             xil_printf("Master volume: %u\r\n", (unsigned int)volume);
-        } else if (keycode == 0x42U && !down) {
+        } else if (keycode == SYNTH_HID_KEY_F9 && !down) {
             toggle_loop_recording();
-        } else if (keycode == 0x43U && !down) {
+        } else if (keycode == SYNTH_HID_KEY_F10 && !down) {
             toggle_loop_playback();
-        } else if (keycode == 0x2AU && !down) {
+        } else if (keycode == SYNTH_HID_KEY_BACKSPACE && !down) {
             virtual_sustain_enabled = 0;
-            midi_send_packet(0xB0U, 64U, 0U);
+            midi_send_packet(SYNTH_MIDI_CONTROL_CHANGE,
+                             SYNTH_MIDI_CC_SUSTAIN, 0U);
             midi_all_notes_off();
             xil_printf("MIDI panic\r\n");
         }
@@ -544,57 +580,63 @@ static void service_keyboard_controls(const BOOT_KBD_REPORT *report)
 static void remember_keyboard_report(const BOOT_KBD_REPORT *report)
 {
     unsigned int i;
-    for (i = 0; i < 6U; ++i)
+    for (i = 0; i < SYNTH_USB_KEY_SLOTS; ++i)
         previous_keycodes[i] = report->keycode[i];
 }
 
 static void release_usb_notes(void)
 {
     unsigned int i;
-    for (i = 0; i < 6U; ++i) {
-        if (previous_usb_notes[i] != NO_NOTE)
+    for (i = 0; i < SYNTH_USB_KEY_SLOTS; ++i) {
+        if (previous_usb_notes[i] != SYNTH_NO_NOTE)
             midi_note_off(previous_usb_notes[i]);
-        previous_usb_notes[i] = NO_NOTE;
+        previous_usb_notes[i] = SYNTH_NO_NOTE;
     }
 }
 
-int midpoint_demo_main(void)
+static void synth_hw_init(void)
+{
+    midi_engine_init(BASE_ADDR);
+    midi_engine_set_waveform(SYNTH_PRESET_ACOUSTIC_PIANO);
+    midi_engine_set_adsr_config(MIDI_ADSR_PIANO_CONFIG);
+    midi_engine_set_echo_enabled(0U);
+    midi_engine_set_arp_mode(0U);
+    midi_engine_set_arp_rate_div(SYNTH_DEFAULT_ARP_RATE);
+    keyboard_echo_enabled = 0U;
+    virtual_sustain_enabled = 0U;
+    current_arp_mode = 0U;
+    adsr_stage = 0U;
+    midi_engine_set_display_status(SYNTH_DISPLAY_BOOT_OCTAVE_INDEX,
+                                   SYNTH_DISPLAY_MODE_IDLE);
+    last_display_status = SYNTH_DISPLAY_BOOT_OCTAVE_INDEX;
+    xil_printf("Waveform: Acoustic Piano\r\n");
+    MAX3421E_init();
+    USB_init();
+}
+
+int synth_controller_main(void)
 {
     BYTE rcode;
-    BYTE device = 0xFF;
+    BYTE device = SYNTH_USB_NO_DEVICE;
     BYTE running = 0;
     BYTE error_reported = 0;
     BYTE error_rollover;
     BOOT_KBD_REPORT report;
     WORD bytes_rd;
-    uint8_t current_usb_notes[6];
-    unsigned int octave_base = 60U;
+    uint8_t current_usb_notes[SYNTH_USB_KEY_SLOTS];
+    unsigned int octave_base = SYNTH_OCTAVE_DEFAULT_BASE;
     unsigned int i;
     uint8_t octave_down_now;
     uint8_t octave_up_now;
 
-    midi_engine_init(BASE_ADDR);
-    midi_engine_set_waveform(3U);
-    midi_engine_set_adsr_config(MIDI_ADSR_PIANO_CONFIG);
-    midi_engine_set_echo_enabled(0U);
-    midi_engine_set_arp_mode(0U);
-    midi_engine_set_arp_rate_div(12U);
-    keyboard_echo_enabled = 0;
-    virtual_sustain_enabled = 0;
-    current_arp_mode = 0;
-    adsr_stage = 0U;
-    midi_engine_set_display_status(2U, 0U);
-    last_display_status = 2U;
-    xil_printf("Waveform: Acoustic Piano\r\n");
-    MAX3421E_init();
-    USB_init();
+    synth_hw_init();
 
     while (1) {
         MAX3421E_Task();
         USB_Task();
         service_uart_midi();
         service_loop();
-        update_display_status(octave_base);
+        synth_update_hud(octave_base);
 
         if (GetUsbTaskState() == USB_STATE_RUNNING) {
             error_reported = 0;
@@ -609,9 +651,9 @@ int midpoint_demo_main(void)
                     continue;
 
                 error_rollover = 0;
-                for (i = 0; i < 6U; ++i) {
-                    if (report.keycode[i] == 0x01U ||
-                        report.keycode[i] == 0x02U)
+                for (i = 0; i < SYNTH_USB_KEY_SLOTS; ++i) {
+                    if (report.keycode[i] == SYNTH_HID_ERROR_ROLLOVER ||
+                        report.keycode[i] == SYNTH_HID_POST_FAIL)
                         error_rollover = 1;
                 }
                 if (error_rollover)
@@ -619,42 +661,47 @@ int midpoint_demo_main(void)
 
                 octave_down_now = 0;
                 octave_up_now = 0;
-                for (i = 0; i < 6U; ++i) {
-                    if (report.keycode[i] == 0x2FU)
+                for (i = 0; i < SYNTH_USB_KEY_SLOTS; ++i) {
+                    if (report.keycode[i] == SYNTH_HID_KEY_LEFT_BRACKET)
                         octave_down_now = 1;
-                    if (report.keycode[i] == 0x30U)
+                    if (report.keycode[i] == SYNTH_HID_KEY_RIGHT_BRACKET)
                         octave_up_now = 1;
                 }
-                if (octave_down_now && !previous_octave_down && octave_base >= 24U)
-                    octave_base -= 12U;
-                if (octave_up_now && !previous_octave_up && octave_base < 96U)
-                    octave_base += 12U;
+                if (octave_down_now && !previous_octave_down &&
+                    octave_base >= (SYNTH_OCTAVE_LOWEST_BASE +
+                                    SYNTH_OCTAVE_SEMITONES)) {
+                    octave_base -= SYNTH_OCTAVE_SEMITONES;
+                }
+                if (octave_up_now && !previous_octave_up &&
+                    octave_base < SYNTH_OCTAVE_HIGHEST_BASE) {
+                    octave_base += SYNTH_OCTAVE_SEMITONES;
+                }
                 previous_octave_down = octave_down_now;
                 previous_octave_up = octave_up_now;
 
                 collect_usb_notes(&report, octave_base, current_usb_notes);
                 update_usb_notes(current_usb_notes);
-                service_keyboard_controls(&report);
+                synth_handle_usb_controls(&report);
                 remember_keyboard_report(&report);
             }
         } else if (GetUsbTaskState() == USB_STATE_ERROR) {
             if (!error_reported) {
                 release_usb_notes();
-                for (i = 0; i < 6U; ++i)
+                for (i = 0; i < SYNTH_USB_KEY_SLOTS; ++i)
                     previous_keycodes[i] = 0;
-                octave_base = 60U;
+                octave_base = SYNTH_OCTAVE_DEFAULT_BASE;
                 xil_printf("USB error state\r\n");
                 running = 0;
-                device = 0xFF;
+                device = SYNTH_USB_NO_DEVICE;
                 error_reported = 1;
             }
         } else if (running) {
             running = 0;
-            device = 0xFF;
+            device = SYNTH_USB_NO_DEVICE;
             release_usb_notes();
-            for (i = 0; i < 6U; ++i)
+            for (i = 0; i < SYNTH_USB_KEY_SLOTS; ++i)
                 previous_keycodes[i] = 0;
-            octave_base = 60U;
+            octave_base = SYNTH_OCTAVE_DEFAULT_BASE;
             MAX3421E_init();
             USB_init();
         }
