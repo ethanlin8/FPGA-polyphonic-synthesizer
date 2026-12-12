@@ -18,8 +18,6 @@ module midi_synth_engine (
     output logic         sustain_pedal // Latched sustain-pedal state.
 );
 
-    localparam integer NUM_VOICES = 8;
-
     logic [23:0] event_fifo [0:63];
     logic [5:0] fifo_write_ptr;
     logic [5:0] fifo_read_ptr;
@@ -81,8 +79,6 @@ module midi_synth_engine (
     logic [6:0] arp_scan_remaining;
     logic [3:0] arp_sub_ms;
     logic [7:0] arp_rate_counter;
-    logic arp_rate_tick;
-
     integer voice;
 
     // At 100 MHz this terminal count produces the shared 1 ms cadence used

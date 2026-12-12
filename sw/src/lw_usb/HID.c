@@ -27,7 +27,6 @@ BOOL HIDMProbe(BYTE addr, DWORD flags) {
 	BYTE* byte_ptr = bigbuf;
 	rcode = XferGetConfDescr(addr, 0, CONF_DESCR_LEN, 0, bigbuf); //get configuration descriptor
 	if (rcode) {   //error handling
-		//printf("unable to get configuration descriptor");
 		return (FALSE);
 	}
 	if (data_ptr->descr.config.wTotalLength > 256) {
@@ -37,28 +36,18 @@ BOOL HIDMProbe(BYTE addr, DWORD flags) {
 	}
 	rcode = XferGetConfDescr(addr, 0, total_length, 0, bigbuf); //get the whole configuration
 	if (rcode) {   //error handling
-		//printf("unable to get configuration");
 		return (FALSE);
 	}
 	confvalue = data_ptr->descr.config.bConfigurationValue;
-	//printf("checking configuration value (length: %d): ",
-	//		data_ptr->descr.config.wTotalLength);
-	//for (int i = 0; i < data_ptr->descr.config.wTotalLength; i++) {
-		//printf("%x ", (unsigned char) (bigbuf[i] & 0xff));
-	//}
 	while (byte_ptr < bigbuf + total_length) {
 		if (data_ptr->descr.config.bDescriptorType != USB_DESCRIPTOR_INTERFACE) {
 			byte_ptr = byte_ptr + data_ptr->descr.config.bLength;
 			data_ptr = (USB_DESCR*) byte_ptr;
 		} // if( data_ptr->descr.config.bDescriptorType != USB_DESCRIPTOR_INTERFACE
 		else {
-			//printf("starting interface parsing at byte location %d\n",
-			//		data_ptr->descr.config.bLength);
 			BYTE class = data_ptr->descr.interface.bInterfaceClass;
 			BYTE subclass = data_ptr->descr.interface.bInterfaceSubClass;
 			BYTE protocol = data_ptr->descr.interface.bInterfaceProtocol;
-			//printf("class %x, subclass %x, protocol %x,\n", class, subclass,
-			//		protocol);
 			//interface descriptor
 			if (class == HID_INTF && subclass == BOOT_INTF_SUBCLASS
 					&& protocol == HID_PROTOCOL_MOUSE) {
@@ -144,13 +133,9 @@ BOOL HIDKProbe(BYTE addr, DWORD flags) {
 			data_ptr = (USB_DESCR*) byte_ptr;
 		} // if( data_ptr->descr.config.bDescriptorType != USB_DESCRIPTOR_INTERFACE
 		else {
-			//printf("starting interface parsing at byte location %d\n",
-			//		data_ptr->descr.config.bLength);
 			BYTE class = data_ptr->descr.interface.bInterfaceClass;
 			BYTE subclass = data_ptr->descr.interface.bInterfaceSubClass;
 			BYTE protocol = data_ptr->descr.interface.bInterfaceProtocol;
-			//printf("class %x, subclass %x, protocol %x,\n", class, subclass,
-			//		protocol);
 			//interface descriptor
 			if (class == HID_INTF && subclass == BOOT_INTF_SUBCLASS
 					&& protocol == HID_PROTOCOL_KEYBOARD) {

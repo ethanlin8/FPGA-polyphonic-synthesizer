@@ -7,31 +7,11 @@
 /* Offsets are byte addresses: 0x00/0x04 are the software-key mask,
    0x08-0x24 are eight DDS tuning words, and 0x28-0x38 hold voice control,
    MIDI event, ADSR, HUD status, and synth volume/arpeggiator control. */
-#define SYNTH_SLV_REG0_OFFSET            0x00U
-#define SYNTH_SLV_REG1_OFFSET            0x04U
-#define SYNTH_SLV_REG2_OFFSET            0x08U
-#define SYNTH_SLV_REG3_OFFSET            0x0CU
-#define SYNTH_SLV_REG4_OFFSET            0x10U
-#define SYNTH_SLV_REG5_OFFSET            0x14U
-#define SYNTH_SLV_REG6_OFFSET            0x18U
-#define SYNTH_SLV_REG7_OFFSET            0x1CU
-#define SYNTH_SLV_REG8_OFFSET            0x20U
-#define SYNTH_SLV_REG9_OFFSET            0x24U
 #define SYNTH_SLV_REG10_OFFSET           0x28U
 #define SYNTH_SLV_REG11_OFFSET           0x2CU
 #define SYNTH_SLV_REG12_OFFSET           0x30U
 #define SYNTH_SLV_REG13_OFFSET           0x34U
 #define SYNTH_SLV_REG14_OFFSET           0x38U
-#define SYNTH_REG_ACTIVE_KEYS_LOW        SYNTH_SLV_REG0_OFFSET
-#define SYNTH_REG_ACTIVE_KEYS_HIGH       SYNTH_SLV_REG1_OFFSET
-#define SYNTH_REG_TUNING_WORD0           SYNTH_SLV_REG2_OFFSET
-#define SYNTH_REG_TUNING_WORD1           SYNTH_SLV_REG3_OFFSET
-#define SYNTH_REG_TUNING_WORD2           SYNTH_SLV_REG4_OFFSET
-#define SYNTH_REG_TUNING_WORD3           SYNTH_SLV_REG5_OFFSET
-#define SYNTH_REG_TUNING_WORD4           SYNTH_SLV_REG6_OFFSET
-#define SYNTH_REG_TUNING_WORD5           SYNTH_SLV_REG7_OFFSET
-#define SYNTH_REG_TUNING_WORD6           SYNTH_SLV_REG8_OFFSET
-#define SYNTH_REG_TUNING_WORD7           SYNTH_SLV_REG9_OFFSET
 #define SYNTH_REG_VOICE_CONTROL          SYNTH_SLV_REG10_OFFSET
 #define SYNTH_REG_MIDI_EVENT             SYNTH_SLV_REG11_OFFSET
 #define SYNTH_REG_ADSR_CONFIG            SYNTH_SLV_REG12_OFFSET
@@ -40,8 +20,6 @@
 
 /* Voice control at 0x28: eight note gates, two waveform bits, override, echo.
    The synth-control word at 0x38 packs volume, arpeggiator mode, and rate. */
-#define SYNTH_VOICE_GATE_MASK            0x000000FFU
-#define SYNTH_VOICE_STATUS_WIDTH         8U
 #define SYNTH_WAVE_SELECT_SHIFT          8U
 #define SYNTH_WAVE_SELECT_MASK           0x00000300U
 #define SYNTH_WAVE_SELECT_VALUE_MASK     0x03U
@@ -49,19 +27,11 @@
 #define SYNTH_ECHO_ENABLE                (1U << 11)
 #define SYNTH_DISPLAY_OCTAVE_MASK        0x07U
 #define SYNTH_DISPLAY_MODE_SHIFT         3U
-#define SYNTH_DISPLAY_MODE_MASK          0x18U
-#define SYNTH_DISPLAY_STATUS_WIDTH       5U
 #define SYNTH_MASTER_VOLUME_MASK         0x000000FFU
 #define SYNTH_ARP_MODE_SHIFT             8U
 #define SYNTH_ARP_MODE_MASK              0x00000300U
 #define SYNTH_ARP_RATE_SHIFT             16U
 #define SYNTH_ARP_RATE_MASK              0x00FF0000U
-#define SYNTH_SCOPE_SAMPLE_SHIFT         0U
-#define SYNTH_SCOPE_SAMPLE_MASK          0x000000FFU
-#define SYNTH_SPECTRUM_BAND_COUNT        8U
-#define SYNTH_SPECTRUM_BAND_WIDTH        6U
-#define SYNTH_SPECTRUM_BAND_MASK         0x3FU
-#define SYNTH_SPECTRUM_BAND_SHIFT(band)  ((uint32_t)(band) * SYNTH_SPECTRUM_BAND_WIDTH)
 #define SYNTH_CONTROL_VALUE_MASK         0x03U
 
 #define SYNTH_ADSR_ATTACK_SHIFT          0U
@@ -158,16 +128,10 @@
 #define SYNTH_OCTAVE_HIGHEST_BASE         96U
 #define SYNTH_DEFAULT_MASTER_VOLUME       184U
 #define SYNTH_DEFAULT_ARP_RATE            12U
-#define SYNTH_ARP_MODE_OFF                0U
-#define SYNTH_ARP_MODE_UP                 1U
-#define SYNTH_ARP_MODE_DOWN               2U
-#define SYNTH_ARP_MODE_UP_DOWN            3U
 #define SYNTH_DISPLAY_MODE_IDLE           0U
-#define SYNTH_DISPLAY_MODE_SONG           1U
 #define SYNTH_DISPLAY_MODE_RECORDING      2U
 #define SYNTH_DISPLAY_MODE_LOOP           3U
 #define SYNTH_DISPLAY_BOOT_OCTAVE_INDEX   2U
-#define SYNTH_LOOP_MAX_EVENTS             256U
 #define SYNTH_NO_NOTE                     0xFFU
 #define SYNTH_USB_NO_DEVICE               0xFFU
 #define SYNTH_STATUS_UNINITIALIZED        0xFFU

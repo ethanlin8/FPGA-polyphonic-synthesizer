@@ -118,8 +118,6 @@ FPGA-polyphonic-synthesizer/
 │   ├── poly_synth_core.sv             # Eight-voice wavetable, ADSR, mixer, echo, and Sigma-Delta audio
 │   ├── midi_synth_engine.sv           # MIDI FIFO, voice allocation, and note/control handling
 │   ├── VGA_controller.sv              # VGA timing and pixel coordinates
-│   ├── Color_Mapper.sv                # Text/palette pixel color selection
-│   ├── font_rom.sv                    # On-screen character glyph data
 │   └── hdmi_text_controller_v2_0_tb.sv # AXI peripheral simulation testbench
 ├── ip_repo/hdmi_text_controller_1_1/drivers/hdmi_text_controller_v1_0/src/
 │   ├── hdmi_text_controller.c         # Generated-style standalone peripheral driver

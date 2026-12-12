@@ -338,10 +338,6 @@ void MAX3421E_Task(void) {
 		xil_printf("MAX interrupt\n\r");
 		MaxIntHandler();
 	}
-	//if ( IORD_ALTERA_AVALON_PIO_DATA(USB_GPX_BASE) == 1) {
-	//	xil_printf("GPX interrupt\n\r");
-	//	MaxGpxHandler();
-	//}
 }
 
 void MaxIntHandler(void) {
