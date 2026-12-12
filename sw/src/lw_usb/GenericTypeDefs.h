@@ -1,11 +1,11 @@
-//Modified version of Generic Types as included by Microchip C18
+/* Portable fixed-width USB and SPI value types used by the lightweight host stack. */
 
 #ifndef __GENERIC_TYPE_DEFS_H_
 #define __GENERIC_TYPE_DEFS_H_
 
 typedef enum _BOOL {
 	FALSE = 0, TRUE
-} BOOL;	// Undefined size
+} BOOL;	/* C boolean values used by USB probe and event handlers. */
 
 #define	ON TRUE
 #define	OFF	FALSE
@@ -20,7 +20,8 @@ typedef signed long LONG;				// 32-bit signed
 typedef signed long long LONGLONG;			// 64-bit signed
 
 typedef union _BYTE_VAL {
-	BYTE Val;
+	/* Register and descriptor code can use either the whole byte or named bits. */
+	BYTE Val; /* Whole-byte access for register and descriptor fields. */
 	struct {
 		unsigned char b0 :1;
 		unsigned char b1 :1;
@@ -34,6 +35,7 @@ typedef union _BYTE_VAL {
 } BYTE_VAL;
 
 typedef union _WORD_VAL {
+	/* Byte and bit overlays avoid hand-written shifts for multi-byte fields. */
 	WORD Val;
 	BYTE v[2];
 	struct {
@@ -61,6 +63,7 @@ typedef union _WORD_VAL {
 } WORD_VAL;
 
 typedef union _DWORD_VAL {
+	/* The same 32-bit value can be unpacked as words, bytes, or individual flags. */
 	DWORD Val;
 	WORD w[2];
 	BYTE v[4];
@@ -111,6 +114,7 @@ typedef union _DWORD_VAL {
 } DWORD_VAL;
 
 typedef union _QWORD_VAL {
+	/* Used where USB bookkeeping needs a 64-bit value and smaller subfields. */
 	QWORD Val;
 	DWORD d[2];
 	WORD w[4];

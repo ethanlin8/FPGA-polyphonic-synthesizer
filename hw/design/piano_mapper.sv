@@ -223,6 +223,8 @@ module piano_mapper (
         endcase
     endfunction
 
+    // The 88-key bed starts at A0 (MIDI 21); groups of seven white keys advance
+    // one octave while preserving the natural semitone gaps for black keys.
     function automatic logic [6:0] white_note_number(input logic [5:0] index);
         logic [6:0] semitone;
         begin
@@ -239,6 +241,8 @@ module piano_mapper (
         end
     endfunction
 
+    // Convert horizontal pixel position into the black-or-white MIDI key used
+    // to index waterfall history; the outer edge pixels belong to black keys.
     function automatic logic [6:0] key_at_x(input logic [9:0] x);
         logic [9:0] offset;
         logic [5:0] white_key;
@@ -276,6 +280,8 @@ module piano_mapper (
         end
     endfunction
 
+    // Waterfall entries distinguish white-key, black-key, and overlapping
+    // notes; waveform color is retained with each historical row.
     function automatic logic [11:0] waterfall_tint(
         input logic [1:0] code,
         input logic [1:0] wave
@@ -350,6 +356,8 @@ module piano_mapper (
         end
     endfunction
 
+    // Center unsigned audio at 128 and scale it around the scope's midline;
+    // the multiply/shift maps the expected range into the visible trace box.
     function automatic logic [9:0] sample_to_y(input logic [7:0] sample);
         logic signed [8:0] delta;
         logic signed [11:0] scaled;
@@ -360,6 +368,8 @@ module piano_mapper (
         end
     endfunction
 
+    // Compute the next raster pixel's historical row/key address early so the
+    // synchronous history RAM output lines up with its registered coordinates.
     // 3. Waterfall address calculation and per-frame spectrum peak hold.
     always_comb begin
         if (DrawX == RASTER_LAST_X) begin
@@ -400,6 +410,8 @@ module piano_mapper (
         end
     end
 
+    // Register the one-pixel-ahead lookup so synchronous history RAM output
+    // stays aligned with the raster position being colored.
     always_ff @(posedge Clk) begin
         if (Reset) begin
             waterfall_x_q <= 0;
@@ -416,6 +428,8 @@ module piano_mapper (
         end
     end
 
+    // Peak markers refresh at frame boundaries and fall one level every
+    // sixteen frames, avoiding flicker from single-sample spectrum changes.
     always_ff @(posedge Clk) begin
         if (Reset) begin
             for (int band = 0; band < 8; band++) begin
@@ -440,6 +454,8 @@ module piano_mapper (
         end
     end
 
+    // Carry white-key number across each 12-pixel pitch; the note interval
+    // skips E#/B# so the renderer's black-key map remains chromatic.
     always_ff @(posedge Clk) begin
         if (Reset) begin
             white_idx <= 6'd0;
@@ -471,6 +487,8 @@ module piano_mapper (
         end
     end
 
+    // Draw the HUD first, then scope/spectrum/history/piano regions in disjoint
+    // raster windows; active note colors override the normal key fill.
     // 4. HUD, oscilloscope, spectrum bars, waterfall, and piano pixel output.
     always_comb begin
         Red = 4'h1;

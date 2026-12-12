@@ -1,20 +1,21 @@
+// MIDI engine: queues packed events, allocates eight voices, and converts notes to phase tuning words.
 module midi_synth_engine (
-    input  logic         Clk,
-    input  logic         Reset,
-    input  logic         event_valid,
-    input  logic [23:0]  event_packet,
-    input  logic [1:0]   arp_mode,
-    input  logic [7:0]   arp_rate_div,
-    input  logic [7:0]   voice_idle,
-    output logic [255:0] tuning_words,
-    output logic [55:0]  velocity_words,
-    output logic [55:0]  voice_notes,
-    output logic [7:0]   voice_gate,
-    output logic [7:0]   voice_sustained,
-    output logic         voice_clear,
-    output logic [87:0]  hw_active_keys,
-    output logic [1:0]   wave_sel,
-    output logic         sustain_pedal
+    input  logic         Clk, // 100 MHz synthesizer clock.
+    input  logic         Reset, // Active-high engine reset.
+    input  logic         event_valid, // Pulses once for a packed MIDI event.
+    input  logic [23:0]  event_packet, // Status and two data bytes from the AXI event register.
+    input  logic [1:0]   arp_mode, // Arpeggiator order and boundary behavior.
+    input  logic [7:0]   arp_rate_div, // Subsampling factor for arpeggiator stepping.
+    input  logic [7:0]   voice_idle, // Newly idle voice masks supplied by the audio core.
+    output logic [255:0] tuning_words, // Eight 32-bit phase increment values.
+    output logic [55:0]  velocity_words, // Per-voice 7-bit velocity fields.
+    output logic [55:0]  voice_notes, // Active MIDI note held by each voice.
+    output logic [7:0]   voice_gate, // Retrigger and sustain gate for each audio voice.
+    output logic [7:0]   voice_sustained, // Voice sustain state after pedal lifting.
+    output logic         voice_clear, // One-cycle clear of stale held-note state.
+    output logic [87:0]  hw_active_keys, // Note display mask across the keyboard range.
+    output logic [1:0]   wave_sel, // MIDI/program-selected waveform mode.
+    output logic         sustain_pedal // Latched sustain-pedal state.
 );
 
     localparam integer NUM_VOICES = 8;
@@ -84,8 +85,11 @@ module midi_synth_engine (
 
     integer voice;
 
+    // At 100 MHz this terminal count produces the shared 1 ms cadence used
+    // by sustain timeouts and the arpeggiator's slower tempo divider.
     assign ms_tick = (ms_counter == 17'd99999);
 
+    // Equal-tempered DDS increments for A0-C8, indexed from MIDI note 21.
     function automatic logic [31:0] note_tuning(input logic [6:0] note_index);
         begin
             case (note_index)
@@ -182,6 +186,7 @@ module midi_synth_engine (
         end
     endfunction
 
+    // Fold out-of-range MIDI pitches by octaves into the 88-key synthesizer range.
     function automatic logic [6:0] fold_midi_note(input logic [6:0] midi_note);
         logic [6:0] folded;
         begin
@@ -196,6 +201,7 @@ module midi_synth_engine (
         end
     endfunction
 
+    // Signed age subtraction remains ordered when the 32-bit allocation counter wraps.
     function automatic logic age_is_older(
         input logic [31:0] age_a,
         input logic [31:0] age_b
@@ -203,12 +209,16 @@ module midi_synth_engine (
         age_is_older = $signed(age_a - age_b) < 0;
     endfunction
 
+    // Queueing decouples AXI event writes from the multi-cycle voice allocator.
     assign fifo_pop = (fifo_count != 0) && !pending_note_on &&
                       !allocation_stage_valid;
     assign fifo_push = event_valid && ((fifo_count < 64) || fifo_pop);
     assign fifo_event = event_fifo[fifo_read_ptr];
     assign folded_note = fold_midi_note(fifo_event[14:8]);
 
+    // Prefer a free voice, then the oldest releasing voice, sustained voice,
+    // and finally active voice. Staged masks keep age comparisons stable
+    // while the selected note is committed on a later clock.
     always_comb begin
         selected_voice_next = 3'd0;
         selected_voice_valid = 1'b0;
@@ -307,6 +317,8 @@ module midi_synth_engine (
             selected_voice_next = 3'd0;
     end
 
+    // A held-note bitmap is the arp source; direct mode instead highlights only
+    // gated, unsustained hardware voices on the piano display.
     always_comb begin
         pitch_delta = $signed({1'b0, pitch_bend}) - 15'sd8192;
         pitch_factor = 17'd65536 + pitch_delta;
@@ -333,6 +345,8 @@ module midi_synth_engine (
         end
     end
 
+    // Note-on setup is pipelined through pending_note_on so the allocator has a
+    // full cycle to choose its oldest eligible voice before changing its state.
     always_ff @(posedge Clk) begin
         if (Reset) begin
             fifo_write_ptr <= 0;
@@ -391,6 +405,8 @@ module midi_synth_engine (
             else
                 ms_counter <= ms_counter + 1'b1;
 
+            // The 1 ms tick is divided into 10 ms units and then by arp_rate_div;
+            // this gives the programmed rate a tempo-independent clock basis.
             if (arp_mode == 2'b00) begin
                 arp_sub_ms <= 0;
                 arp_rate_counter <= 0;
@@ -479,6 +495,8 @@ module midi_synth_engine (
             endcase
 
             for (voice = 0; voice < 8; voice++) begin
+                // Pitch bend is applied as a fixed-point multiplier to each
+                // base DDS increment; delayed products preserve timing closure.
                 pitch_low_product[voice] <=
                     {17'd0, base_tuning[voice][15:0]} *
                     {16'd0, pitch_factor};
@@ -512,6 +530,8 @@ module midi_synth_engine (
                 end
             end
 
+            // MIDI CC64 holds released notes; CC121 lifts the pedal, while
+            // CC120/123 and system reset clear held notes and assigned voices.
             if (fifo_pop) begin
                 case (fifo_event[23:20])
                     4'h8, 4'h9: begin
@@ -627,6 +647,8 @@ module midi_synth_engine (
                 endcase
             end
 
+            // Arpeggio scanning visits only held notes, with mode 3 reversing
+            // direction at the ends instead of wrapping to the first pitch.
             if (arp_mode != 2'b00) begin
                 if (arp_scan_active) begin
                     if (held_notes[arp_scan_note]) begin

@@ -8,7 +8,9 @@
 // *****************************************************************************
 
 /* States are defined by 4 high bits
- Substates are defined by 4 low bits */
+ Substates are defined by 4 low bits
+ The upper nibble selects attach/configure/run phase and the lower nibble
+ identifies its step; USB_Task advances these values between polls. */
 
 #define USB_STATE_MASK                                      0xf0  //
 #define USB_SUBSTATE_MASK                                   0x0f  //

@@ -10,9 +10,6 @@
 // Device      : xc7s50csga324-1
 // --------------------------------------------------------------------------------
 
-// This empty module with port declaration file causes synthesis tools to infer a black box for IP.
-// The synthesis directives are for Synopsys Synplify support to prevent IO buffer insertion.
-// Please paste the declaration into a Verilog source file or add the file as an additional source.
 (* X_CORE_INFO = "hdmi_tx_v1_0,Vivado 2022.2" *)
 module hdmi_tx_0(pix_clk, pix_clkx5, pix_clk_locked, rst, red, 
   green, blue, hsync, vsync, vde, aux0_din, aux1_din, aux2_din, ade, TMDS_CLK_P, TMDS_CLK_N, TMDS_DATA_P, 

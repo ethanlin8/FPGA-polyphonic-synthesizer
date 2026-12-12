@@ -1,4 +1,5 @@
-//HDMI Text Controller Example Testbench for ECE 385
+// AXI write/read and pixel-domain regression testbench for the HDMI text controller.
+// Exercises the integrated MIDI/DSP path and can optionally capture a BMP frame.
 //Spring 2026 Distribution
 
 module hdmi_text_controller_tb();
@@ -175,7 +176,8 @@ module hdmi_text_controller_tb();
                 bitmap[drawX][drawY] <= {pixel_rgb[2], 4'h0, pixel_rgb[1], 4'h0, pixel_rgb[0], 4'h00};
         end
 
-    // AXI write task
+    // Keep address and data valid until both AXI write channels handshake,
+    // then wait for the corresponding write response.
     task axi_write (input logic [31:0] addr, input logic [31:0] data);
         begin
             #3 write_addr <= addr;
@@ -213,6 +215,8 @@ module hdmi_text_controller_tb();
         end
     endtask
 
+    // Vary AW/W arrival order to catch an event strobe that fires twice or
+    // before both halves of a MIDI register write have arrived.
     task axi_write_staggered (
         input logic [31:0] addr,
         input logic [31:0] data,
@@ -273,6 +277,8 @@ module hdmi_text_controller_tb();
         end
     endtask
 
+    // The event FIFO, allocator stage, and pending note-on are separate clock
+    // stages, so checks should sample state only after all three drain.
     task wait_midi_pipeline_empty;
         begin
             wait (hdmi_text_controller_v1_0_inst.midi_engine_instance.fifo_count == 0 &&
@@ -282,6 +288,8 @@ module hdmi_text_controller_tb();
         end
     endtask
 
+    // Verify the piano's registered fundamental/second/third partial pipeline,
+    // including the softer harmonics used while sustain is active.
     task check_piano_wave;
         logic signed [15:0] expected_sample;
         longint signed expected_sum;
@@ -347,6 +355,8 @@ module hdmi_text_controller_tb();
         end
     endtask
 
+    // Test signed feedback decay through zero and its near-zero deadband for
+    // both polarities, independent of the oscillator and mixer.
     task check_echo_decay (
         input logic signed [15:0] initial_sample
     );
@@ -418,6 +428,8 @@ module hdmi_text_controller_tb();
         end
     endtask
 
+    // A held note is captured once per frame; adjacent rows and key positions
+    // must preserve color/wave metadata through BRAM read latency.
     task check_waterfall_history;
         logic [6:0] row;
         begin
@@ -515,6 +527,8 @@ module hdmi_text_controller_tb();
         end
     endtask
 
+    // FPGA RAM power-up contents are not guaranteed, so the wrapper explicitly
+    // clears all 128 x 128 two-bit history cells before displaying them.
     task check_waterfall_ram_init;
         begin
             for (int addr = 0; addr < 16384; addr++) begin
@@ -526,6 +540,8 @@ module hdmi_text_controller_tb();
         end
     endtask
 
+    // Firmware and RTL share byte order for ADSR, and each byte's scale is
+    // rendered as a separate HUD bar.
     task check_piano_adsr_packing;
         begin
             axi_write(32'h30, 32'h23006E0B);
@@ -574,6 +590,8 @@ module hdmi_text_controller_tb();
         end
     endtask
 
+    // Peak hold may retain a value after sound stops, but a silent live band
+    // must not show a floating peak cap.
     task check_idle_spectrum_cap;
         begin
             force hdmi_text_controller_v1_0_inst.spec_band_snapshot = 48'd0;
@@ -612,6 +630,8 @@ module hdmi_text_controller_tb();
         end
     endtask
 
+    // An impulse-rich sample should excite low and upper bands; with zero input,
+    // the higher-frequency filter states should settle faster than sub-bass.
     task check_spectrum_filter;
         integer high_band_residual;
         integer subbass_residual;
@@ -679,6 +699,8 @@ module hdmi_text_controller_tb();
         check_idle_spectrum_cap();
         $display("PASS: idle spectrum cap");
 
+        // Check the firmware-facing register map and the one-event AXI strobe,
+        // then confirm note messages affect the 88-key visualizer mask.
         axi_write(32'h00, 32'h00000005);
         axi_write(32'h04, 32'h00000001);
         for (reg_idx = 0; reg_idx < 8; reg_idx++) begin
@@ -687,6 +709,8 @@ module hdmi_text_controller_tb();
         end
         axi_write(32'h28, 32'h000002A5);
         axi_write_staggered(32'h2C, 32'h00903C64, 1'b1);
+        // Let the first note event traverse the FIFO and allocator before
+        // checking its externally visible key state.
         repeat (4) @(posedge aclk);
         if (hdmi_text_controller_v1_0_inst.hw_active_keys[39] !== 1'b1)
             $fatal(1, "MIDI note-on did not set the hardware piano key");
@@ -774,6 +798,7 @@ module hdmi_text_controller_tb();
             $fatal(1, "ADSR release did not reach idle at its configured duration");
         release hdmi_text_controller_v1_0_inst.synth_instance.envelope_sample_tick;
 
+        // Begin allocator stress from idle after the preceding ADSR release.
         repeat (4) @(posedge aclk);
         for (stress_idx = 0; stress_idx < 8; stress_idx++) begin
             stress_note = 8'd48 + stress_idx;
@@ -843,6 +868,8 @@ module hdmi_text_controller_tb();
             hdmi_text_controller_v1_0_inst.synth_instance.sine_rom[8'h20])
             $fatal(1, "Piano mode did not add its harmonic components");
         check_piano_wave();
+        // MIDI CC64 must separate visual key release from voice release; the
+        // next note-on at that pitch should reuse, not duplicate, its voice.
         axi_write(32'h2C, 32'h00B0407F);
         axi_write(32'h2C, 32'h00803C00);
         wait_midi_pipeline_empty();
@@ -892,6 +919,8 @@ module hdmi_text_controller_tb();
         if (hdmi_text_controller_v1_0_inst.hw_active_keys !== 88'd0)
             $fatal(1, "All Notes Off did not clear damper-sustained voices");
 
+        // Force the millisecond tick to exercise the 1.1 s damper failsafe,
+        // which prevents indefinitely latched sustained voices.
         axi_write(32'h30, 32'h01FF0101);
         force hdmi_text_controller_v1_0_inst.synth_instance.envelope_sample_tick = 1'b1;
         axi_write(32'h2C, 32'h00903C7F);
@@ -1007,6 +1036,8 @@ module hdmi_text_controller_tb();
         release hdmi_text_controller_v1_0_inst.synth_instance.envelope_sample_tick;
         axi_write(32'h30, 32'h28991204);
 
+        // Full-scale eight-note chords stay below the signed DAC clamp after
+        // headroom and volume scaling; the ring-buffer test checks echo wrap.
         axi_write(32'h2C, 32'h00C00200);
         axi_write(32'h30, 32'h0101FF01);
         for (stress_idx = 0; stress_idx < 8; stress_idx++) begin

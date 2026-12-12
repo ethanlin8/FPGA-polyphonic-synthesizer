@@ -1,4 +1,4 @@
-/* MAX3421E low-level functions                             */
+/* MAX3421E low-level host-controller functions, register access, bus probing, and interrupts. */
 /* reading, writing registers, reset, host transfer, etc.   */
 /* GPIN, GPOUT are as per tutorial, reassign if necessary   */
 /* USB power on is GPOUT7, USB power overload is GPIN7      */
@@ -29,20 +29,21 @@ static XSpi_Config *ConfigPtr;	/* Pointer to Configuration data */
 static u8 timer_initialized;
 XTmrCtr Usb_timer;
 
-//Initialization of SPI port is already done for you
+// The board's XSpi instance is configured here before any MAX3421E register access.
+/* Configure the board SPI peripheral before any MAX3421E register is accessed. */
 void SPI_init() {
 
 	xil_printf("Initializing SPI\n");
 
 	ConfigPtr = XSpi_LookupConfig(XPAR_SPI_USB_DEVICE_ID);
 	if (ConfigPtr == NULL) {
-		return XST_DEVICE_NOT_FOUND;
+		return;
 	}
 
 	Status = XSpi_CfgInitialize(&SpiInstance, ConfigPtr,
 				  ConfigPtr->BaseAddress);
 	if (Status != XST_SUCCESS) {
-		return XST_FAILURE;
+		return;
 	}
 
 	if (Status != XST_SUCCESS)
@@ -61,7 +62,7 @@ void SPI_init() {
 }
 
 BYTE SPI_wr(BYTE data) {
-	return 0; //This function is not needed
+	return 0; // This mode uses the peripheral's native SPI hardware path.
 }
 
 
@@ -71,6 +72,7 @@ void MAXreg_wr(BYTE reg, BYTE val) {
 	u8 sendbuf[2];
 	u8 rcvbuf[2];
 
+	/* MAX3421E command bit 1 marks a write; the following byte is the payload. */
 	sendbuf[0] = reg + 2;
 	sendbuf[1] = val;
 
@@ -80,9 +82,6 @@ void MAXreg_wr(BYTE reg, BYTE val) {
 		xil_printf("Error");
 		while (1) {}
 	}
-
-	return rcvbuf[0];
-
 
 	//psuedocode:
 	//select MAX3421E 
@@ -100,6 +99,7 @@ BYTE* MAXbytes_wr(BYTE reg, BYTE nbytes, BYTE* data) {
 	u8 sendbuf[nbytes+1];
 	u8 rcvbuf[nbytes+1];
 
+	/* Keep chip select active for command and payload so the controller sees one burst. */
 	sendbuf[0] = reg + 2;
 	for (int i = 0; i < nbytes; i++) {
 		sendbuf[i+1] = data[i];
@@ -129,6 +129,7 @@ BYTE MAXreg_rd(BYTE reg) {
 	u8 sendbuf[2];
 	u8 rcvbuf[2];
 
+	/* A read command is followed by a dummy byte; its simultaneous response is discarded. */
 	sendbuf[0] = reg;
 	sendbuf[1] = 0x00;
 
@@ -159,6 +160,7 @@ BYTE* MAXbytes_rd(BYTE reg, BYTE nbytes, BYTE* data) {
 	u8 sendbuf[nbytes+1];
 	u8 rcvbuf[nbytes+1];
 
+	/* Clock one dummy byte per requested register byte, then copy SPI's RX phase. */
 	sendbuf[0] = reg;
 	for (int i = 0; i < nbytes; i++) {
 		sendbuf[i+1] = 0x00;
@@ -287,6 +289,8 @@ void MAX3421E_init(void) {
 	MAXreg_wr( rPINCTL, (bmFDUPSPI + bmINTLEVEL + bmGPXB)); //Full-duplex SPI, level interrupt, GPX
 	MAX3421E_reset();                                //stop/start the oscillator
 
+	// Use a free-running 100 MHz timer so USB settle/transfer timeouts are measured
+	// in ticks rather than CPU-loop iterations, and preserve its epoch on reinit.
 	//start USB timer once and keep it running across USB reinitialization
 	if (!timer_initialized) {
 		Status = XTmrCtr_Initialize(&Usb_timer, XPAR_TMRCTR_0_DEVICE_ID);
@@ -330,7 +334,7 @@ void MAX3421E_init(void) {
 
 /* MAX3421 state change task and interrupt handler */
 void MAX3421E_Task(void) {
-	if (XGpio_DiscreteRead(&Gpio_int, 1) & 0x01 == 0) {
+	if ((XGpio_DiscreteRead(&Gpio_int, 1) & 0x01U) == 0U) {
 		xil_printf("MAX interrupt\n\r");
 		MaxIntHandler();
 	}
@@ -366,6 +370,5 @@ void MaxIntHandler(void) {
 }
 
 void MaxGpxHandler(void) {
-	BYTE GPINIRQ;
-	GPINIRQ = MAXreg_rd( rGPINIRQ);            //read both IRQ registers
+	(void)MAXreg_rd( rGPINIRQ);            //read both IRQ registers
 }

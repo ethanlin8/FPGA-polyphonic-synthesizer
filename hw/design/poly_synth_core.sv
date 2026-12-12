@@ -1,24 +1,24 @@
 // Eight-voice audio engine and visualizer readback generation.
 // Clock domain: Clk at 100 MHz. Ports: tuning/voice controls, audio, scope, spectrum.
 module poly_synth_core (
-    input  logic         Clk,
-    input  logic         Reset,
-    input  logic [255:0] tuning_words,
-    input  logic [55:0]  voice_notes,
-    input  logic [7:0]   voice_gate,
-    input  logic [7:0]   voice_sustained,
-    input  logic [55:0]  velocity_words,
-    input  logic         voice_clear,
-    input  logic [31:0]  adsr_config,
-    input  logic [1:0]   wave_sel,
-    input logic         echo_en,
-    input logic [7:0]   master_vol,
-    output logic [7:0]   voice_idle,
-    output logic [7:0]   scope_sample,
-    output logic         scope_sample_tick,
-    output logic [47:0]  spec_band,
-    output logic [7:0]   audio_peak_level,
-    output logic         audio_out
+    input  logic         Clk, // 100 MHz audio and control clock.
+    input  logic         Reset, // Active-high core reset.
+    input  logic [255:0] tuning_words, // Eight phase-accumulator increments.
+    input  logic [55:0]  voice_notes, // Active MIDI note packed for each voice.
+    input  logic [7:0]   voice_gate, // Retrigger and note-down gate per voice.
+    input  logic [7:0]   voice_sustained, // Sustained-latch status for envelope release.
+    input  logic [55:0]  velocity_words, // Per-note velocity scaling.
+    input  logic         voice_clear, // Clears stale envelope and phase state.
+    input  logic [31:0]  adsr_config, // Packed attack, decay, sustain, and release fields.
+    input  logic [1:0]   wave_sel, // Selected basic waveform mode.
+    input logic         echo_en, // Enables the low-cost delayed audio feedback path.
+    input logic [7:0]   master_vol, // Final output scaling word.
+    output logic [7:0]   voice_idle, // Newly idle voices returned to the allocator.
+    output logic [7:0]   scope_sample, // Time-domain audio sample for HDMI scope capture.
+    output logic         scope_sample_tick, // One-cycle scope sample-valid pulse.
+    output logic [47:0]  spec_band, // Eight-band magnitude snapshot.
+    output logic [7:0]   audio_peak_level, // Peak meter for on-screen metering.
+    output logic         audio_out // Sigma-Delta output bitstream.
 );
 
     localparam logic [15:0] DAC_CLAMP_LIMIT = 16'd26000;
@@ -181,6 +181,8 @@ module poly_synth_core (
     localparam logic [2:0] ENV_SUSTAIN = 3'd3;
     localparam logic [2:0] ENV_RELEASE = 3'd4;
 
+    // The envelope advances at 100 MHz / 2048 = 48.8 kHz; scale 10 ms
+    // control units into that sample domain with rounded integer arithmetic.
     function automatic logic [16:0] duration_to_samples(input logic [7:0] duration_10ms);
         logic [21:0] scaled_duration;
         begin
@@ -191,6 +193,8 @@ module poly_synth_core (
         end
     endfunction
 
+    // Damper bleed uses three times the normal envelope step, capped before
+    // fixed-point accumulation so a long attack cannot wrap the multiplier.
     function automatic logic [31:0] triple_step_saturated(
         input logic [31:0] step
     );
@@ -202,6 +206,8 @@ module poly_synth_core (
         end
     endfunction
 
+    // Attack controls are in milliseconds; shifts form the rounded 49-sample/ms
+    // conversion without placing a divider on the envelope datapath.
     function automatic logic [16:0] attack_to_samples(input logic [7:0] duration_ms);
         logic [15:0] scaled_duration;
         begin
@@ -214,6 +220,7 @@ module poly_synth_core (
         end
     endfunction
 
+    // Clip intermediate partial and echo sums to the signed audio sample range.
     function automatic logic signed [15:0] saturate_16(input logic signed [17:0] value);
         begin
             if (value > 18'sd32767)
@@ -225,6 +232,8 @@ module poly_synth_core (
         end
     endfunction
 
+    // Quarter-level feedback gives each echo a decaying tail; the deadband
+    // prevents signed rounding from leaving a low-level residual forever.
     function automatic logic signed [15:0] echo_feedback_attenuate(
         input logic signed [15:0] value
     );
@@ -241,6 +250,7 @@ module poly_synth_core (
         end
     endfunction
 
+    // The audible wet tap is half-strength, separately attenuated from feedback.
     function automatic logic signed [15:0] echo_wet_attenuate(
         input logic signed [15:0] value
     );
@@ -252,6 +262,7 @@ module poly_synth_core (
         end
     endfunction
 
+    // One full-cycle signed Q1.15 sine table feeds the basic sine and piano partials.
     // 2. Phase Accumulators & Waveforms
     initial begin
         sine_rom[0] = 16'sd0;
@@ -512,7 +523,11 @@ module poly_synth_core (
         sine_rom[255] = -16'sd804;
     end
 
+    // ADSR sample counts, piano voicing, and filter-bank deltas are prepared
+    // combinationally so the registered DSP stages can stay short.
     // ADSR timing/key tracking and spectrum filter-bank next-state values.
+    // Each low-pass state is a progressively slower one-pole filter; adjacent
+    // state differences form the eight magnitude bands used by the HUD.
     always_comb begin
         attack_units = (adsr_config[7:0] == 0) ? 8'd1 : adsr_config[7:0];
         decay_units = (adsr_config[15:8] == 0) ? 8'd1 : adsr_config[15:8];
@@ -752,6 +767,7 @@ module poly_synth_core (
             err = err_wide[17:0];
     end
 
+    // Export one unsigned, midpoint-biased audio sample at the envelope cadence.
     // Oscilloscope sample capture.
     always_ff @(posedge Clk) begin
         if (Reset) begin
@@ -764,6 +780,8 @@ module poly_synth_core (
         end
     end
 
+    // Time-multiplex eight one-pole filters and retain each band peak until its
+    // slow decay counter steps it down; this avoids eight parallel multipliers.
     // 5. 8-Band Spectrum Analyzer
     always_ff @(posedge Clk) begin
         if (Reset) begin
@@ -854,6 +872,8 @@ module poly_synth_core (
         end
     end
 
+    // Envelope state advances at about 48.8 kHz. A restoring divider computes
+    // Q16 level-per-sample steps over 32 clocks instead of inferring a divider.
     // 2. Phase Accumulators & Waveforms; per-voice envelope state.
     always_ff @(posedge Clk) begin
         if (Reset) begin
@@ -998,6 +1018,8 @@ module poly_synth_core (
                 stage1_envelope[voice] <= envelope_sample_reg[voice];
                 voice_scaled[voice] <= voice_scaled_next[voice];
 
+                // Gate edges restart attack or begin release; sustained voices
+                // instead bleed down gradually until the pedal timeout lifts them.
                 if (voice_clear) begin
                     voice_entry_accent_reg[voice] <= 0;
                     voice_entry_accent_delay[voice] <= 0;
@@ -1147,6 +1169,8 @@ module poly_synth_core (
         end
     end
 
+    // Sum voices in a balanced tree, attenuate before clipping, then multiply
+    // by master volume in eight shift/add cycles to limit DSP multiplier use.
     // 4. Polyphonic Mixer & Sigma-Delta DAC input scaling.
     always_ff @(posedge Clk) begin
         if (Reset) begin
@@ -1216,6 +1240,8 @@ module poly_synth_core (
         end
     end
 
+    // A 4096-sample circular delay is updated every fourth audio sample;
+    // clearing it on enable transitions prevents stale echo from reappearing.
     // 4. Polyphonic Mixer & Sigma-Delta DAC echo path.
     always_ff @(posedge Clk) begin
         if (Reset) begin
@@ -1273,6 +1299,8 @@ module poly_synth_core (
         end
     end
 
+    // Convert the signed sample to a one-bit stream with second-order error
+    // feedback; exact digital silence alternates output to maintain balance.
     // 4. Second-order Sigma-Delta modulator.
     always_ff @(posedge Clk) begin
         if (Reset) begin

@@ -1,4 +1,4 @@
-/* HID class support functions */
+/* HID boot-device probes, report polling, and class event handlers. */
 
 #include <stdio.h>
 #include <string.h>
@@ -7,11 +7,13 @@
 BYTE bigbuf[256];   //256 bytes
 extern DEV_RECORD devtable[];
 
-HID_DEVICE hid_device = { { 0 } };
+HID_DEVICE hid_device = { 0 };
 EP_RECORD hid_ep[2] = { { 0 } }; //HID class endpoints, 1 control, 1 interrupt-IN
 //the third endpoint is not implemented     
 
 /* HID Mouse probe. Called from USB state machine.                          */
+/* This compact stack assumes one configuration/interface and bounds parsing
+   to bigbuf, matching the class probe's supported boot-device subset. */
 /* assumes configuration length is less than 256 bytes                      */
 /* looks for Class:03, Subclass: 01, Protocol: 02 in interface descriptor   */
 /* sets mouse in boot protocol                                              */
@@ -110,6 +112,7 @@ BOOL HIDMProbe(BYTE addr, DWORD flags) {
 	return (FALSE);
 }
 /* HID Keyboard probe. Called from USB state machine.                           */
+/* The boot report is eight bytes: modifier, reserved byte, then six key usages. */
 /* assumes configuration length is less than 256 bytes                          */
 /* looks for Class:03, Subclass: 01, Protocol: 01 in interface descriptor       */
 /* sets keyboard in boot protocol                                               */
@@ -201,6 +204,7 @@ BOOL HIDKProbe(BYTE addr, DWORD flags) {
 }
 /* HID data structures initialization */
 void HID_init(void) {
+	/* Interrupt-IN boot reports start with DATA0 toggles for both directions. */
 	hid_ep[1].sndToggle = bmSNDTOG0;
 	hid_ep[1].rcvToggle = bmRCVTOG0;
 }
@@ -213,7 +217,9 @@ BYTE mousePoll(BOOT_MOUSE_REPORT* buf) {
 	return (rcode);
 }
 /* poll boot keyboard */
+/* Read a boot keyboard report and report the number of bytes actually received. */
 BYTE kbdPoll(BOOT_KBD_REPORT* buf, WORD* bytes_read) {
+	/* Clear old key slots first: a short transfer must not leave stale key-downs. */
 	BYTE rcode;
 	memset(buf, 0, sizeof(*buf));
 	MAXreg_wr( rPERADDR, hid_device.addr);    //set peripheral address
@@ -222,6 +228,7 @@ BYTE kbdPoll(BOOT_KBD_REPORT* buf, WORD* bytes_read) {
 	return (rcode);
 }
 BOOL HIDMEventHandler(BYTE address, BYTE event, void *data, DWORD size) {
+	/* Application controls are polled directly; no asynchronous class callback is used. */
 	return (FALSE);
 }
 BOOL HIDKEventHandler(BYTE address, BYTE event, void *data, DWORD size) {

@@ -33,15 +33,17 @@ module  vga_controller ( input        pixel_clk,        // 25 MHz clock
 						 output [9:0] drawX,     // horizontal coordinate
 						              drawY );   // vertical coordinate
     
-    // 800 horizontal pixels indexed 0 to 799
-    // 525 vertical pixels indexed 0 to 524
+    // Standard 640x480 timing has 800 horizontal clocks and 525 lines.
+    // These are inclusive last counters for a 25 MHz pixel clock approximation.
+    // Each terminal value is inclusive, so the counter spans zero through terminal.
     parameter [9:0] hpixels = 10'b1100011111;
     parameter [9:0] vlines = 10'b1000001100;
 	 
 	 // horizontal pixel and vertical line counters
     logic [9:0] hc, vc;
     
-	 // signal indicates if ok to display color for a pixel
+	 // A registered blanking decision keeps the video DAC from seeing edge pixels.
+	 // Blanking is low outside the 640x480 active image and suppresses porch RGB.
 	 logic display;
 	 
     //Disable Composite Sync

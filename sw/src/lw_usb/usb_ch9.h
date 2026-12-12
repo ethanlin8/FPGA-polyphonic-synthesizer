@@ -1,6 +1,6 @@
 /*
 
- USB Chapter 9 Protocol (Header File)
+ USB Chapter 9 protocol structures and descriptor constants.
 
  This file defines data structures, constants, and macros that are used to
  to support the USB Device Framework protocol described in Chapter 9 of the
@@ -14,11 +14,13 @@
 #define _USB_CH9_H_
 
 /* Misc.USB constants */
+/* Fetch these initial bytes before parsing a device-advertised descriptor length. */
 #define DEV_DESCR_LEN   18      //device descriptor length
 #define CONF_DESCR_LEN  9       //configuration descriptor length
 #define INTR_DESCR_LEN  9       //interface descriptor length
 #define EP_DESCR_LEN    7       //endpoint descriptor length
 /* Device descriptor structure */
+/* Chapter 9 descriptor layouts are consumed from the buffer filled by control-IN. */
 typedef struct {
 	BYTE bLength;               // Length of this descriptor.
 	BYTE bDescriptorType;     // DEVICE descriptor type (USB_DESCRIPTOR_DEVICE).

@@ -1,4 +1,4 @@
-/* MAX3421E support header												*/
+/* MAX3421E register map and host-mode transfer API. */
 /* Register names and bit masks for MAX3421 in host mode				*/
 /* Function prototypes in MAX3421E.c									*/
 #ifndef _MAX3421E_H_
@@ -38,15 +38,19 @@
 #define   SLV_SSOFF     5              // SPI Slave mode, /SS pin control disabled
 
 /* MAX3421E command byte format: rrrrr0wa where 'r' is register number	*/
+/* Register address is in bits 7:3; writes set bit 1 (the driver uses reg+2),
+   while reads send the register address unchanged. */
 //
 // MAX3421E Registers in HOST mode. 
 //
+/* FIFO ports and byte counts move USB packets between the controller and host RAM. */
 #define rRCVFIFO	0x08	//1<<3
 #define rSNDFIFO	0x10	//2<<3
 #define rSUDFIFO	0x20	//4<<3
 #define rRCVBC		0x30	//6<<3
 #define rSNDBC		0x38	//7<<3
 
+/* USB oscillator/VBUS status is separate from host-transfer IRQ status below. */
 #define rUSBIRQ		0x68	//13<<3
 /* USBIRQ Bits	*/
 #define bmVBUSIRQ   0x40	//b6

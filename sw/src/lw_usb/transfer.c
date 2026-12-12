@@ -1,4 +1,4 @@
-/* USB transfers    */
+/* USB host transfer helpers, control packets, endpoint dispatch, and enumeration state. */
 #define _transfer_c_
 
 #include "project_config.h"
@@ -8,8 +8,8 @@
 extern XTmrCtr Usb_timer;
 
 
-EP_RECORD dev0ep = {{ 0 }};         //Endpoint data structure for uninitialized device during enumeration
-EP_RECORD msd_ep[ 3 ] = {{ 0 }};    //Mass storage bulk-only transport endpoints: 1 control and 2 bulk, IN and OUT
+EP_RECORD dev0ep = { 0 };           //Endpoint data structure for uninitialized device during enumeration
+EP_RECORD msd_ep[ 3 ] = { 0 };      //Mass storage bulk-only transport endpoints: 1 control and 2 bulk, IN and OUT
 //ep records for other classes are defined in class-specific modules
 
 /* macros to aid filling in TPL */
@@ -76,6 +76,7 @@ BYTE last_usb_task_state = 0;
 /* return codes:                */
 /* 00       =   success         */
 /* 01-0f    =   non-zero HRSLT  */
+/* Build and execute a chapter-9 control transfer with setup, optional data, and status phases. */
 BYTE XferCtrlReq( BYTE addr, BYTE ep, BYTE bmReqType, BYTE bRequest, BYTE wValLo, BYTE wValHi, WORD wInd, WORD nbytes, BYTE* dataptr )
 {
  BOOL direction = FALSE;        //request direction, IN or OUT
@@ -106,6 +107,7 @@ BYTE XferCtrlReq( BYTE addr, BYTE ep, BYTE bmReqType, BYTE bRequest, BYTE wValLo
     return( rcode );
 }
 /* Control transfer with data stage */
+/* Move control-transfer data between host memory and endpoint zero. */
 BYTE XferCtrlData( BYTE addr, BYTE ep, WORD nbytes, BYTE* dataptr, BOOL direction )
 {
   BYTE rcode;
@@ -125,6 +127,7 @@ BYTE XferCtrlData( BYTE addr, BYTE ep, WORD nbytes, BYTE* dataptr, BOOL directio
     }
 }
 /* Control transfer with status stage and no data stage */
+/* Execute a control transfer that has no data stage. */
 BYTE XferCtrlND( BYTE addr, BYTE ep, WORD nbytes, BYTE* dataptr, BOOL direction )
 {
   BYTE rcode;
@@ -141,8 +144,11 @@ BYTE XferCtrlND( BYTE addr, BYTE ep, WORD nbytes, BYTE* dataptr, BOOL direction 
 /* If NAK, tries to re-send up to USB_NAK_LIMIT times                                               */
 /* If bus timeout, re-sends up to USB_RETRY_LIMIT times                                             */
 /* return codes 0x00-0x0f are HRSLT( 0x00 being success ), 0xff means timeout                       */
+/* Dispatch the controller result and retry a bus timeout or NAK only within host limits. */
 BYTE XferDispatchPkt( BYTE token, BYTE ep )
 {
+ /* The timer is free-running; unsigned elapsed-tick subtraction remains valid
+    across wrap because each bounded transfer timeout is far below 2^32 ticks. */
  DWORD start_ticks = XTmrCtr_GetValue(&Usb_timer, 0);
  DWORD timeout_ticks = USB_XFER_TIMEOUT * USB_TIMER_TICKS_PER_MS;
  BYTE tmpdata;
@@ -194,6 +200,8 @@ BYTE XferDispatchPkt( BYTE token, BYTE ep )
             fe USB xfer timeout */
 BYTE XferInTransferCount( BYTE addr/* not sure if it's necessary */, BYTE ep, WORD nbytes, BYTE* data, BYTE maxpktsize, WORD* bytes_read )
 {
+ /* HID boot polling requests eight bytes, but USB may legally finish with a
+    short packet; bytes_read lets the caller reject incomplete key reports. */
  BYTE rcode;
  BYTE i;
  BYTE pktsize;
@@ -249,12 +257,14 @@ BYTE XferInTransferCount( BYTE addr/* not sure if it's necessary */, BYTE ep, WO
         }
   }//while( 1 )
 }
+/* Copy an available IN endpoint packet into the caller's buffer. */
 BYTE XferInTransfer( BYTE addr, BYTE ep, WORD nbytes, BYTE* data, BYTE maxpktsize )
 {
     return XferInTransferCount(addr, ep, nbytes, data, maxpktsize, NULL);
 }
 
 /* initialization of USB data structures */
+/* Initialize USB host state, transfer tables, and the enumeration state machine. */
 void USB_init( void )
 {
   BYTE i;
@@ -274,6 +284,8 @@ void USB_init( void )
 /* fd - no client driver available */
 void USB_Task( void )
 {
+ /* Enumeration progresses one state per call: settle, bus reset, first SOF,
+    descriptor fetch, address assignment, then the matching class probe. */
  static DWORD usb_delay = 0;
  static BYTE tmp_addr;
  USB_DEVICE_DESCRIPTOR buf;
@@ -462,6 +474,7 @@ DEV_RECORD* GetDevtable( BYTE index )
 
 char* ConvUTF8ToStr(BYTE* utf8, BYTE length)
 {
+	/* USB string descriptors are UTF-16LE; retain each low byte for the ASCII HUD log. */
 	BYTE i;
 	for (i = 0; i < length; i++)
 	{

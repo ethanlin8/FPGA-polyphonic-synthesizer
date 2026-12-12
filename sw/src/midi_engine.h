@@ -1,3 +1,4 @@
+/* Shared firmware API for packing MIDI events and updating the synthesizer AXI registers. */
 #ifndef MIDI_ENGINE_H
 #define MIDI_ENGINE_H
 
@@ -5,6 +6,8 @@
 
 #include "synth_hw.h"
 
+/* MIDI events are written to the event FIFO register; persistent controls use
+   shadowed read-modify-write words so unrelated AXI fields survive updates. */
 void midi_engine_init(uint32_t base_addr);
 void midi_send_packet(uint8_t status, uint8_t data1, uint8_t data2);
 void midi_note_on(uint8_t note, uint8_t velocity);

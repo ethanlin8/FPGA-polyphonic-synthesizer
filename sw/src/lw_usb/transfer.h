@@ -1,4 +1,4 @@
-/* USB transfers support header */
+/* USB transfer descriptors, setup-packet macros, and host transfer API. */
 
 #ifndef _transfer_h_
 #define _transfer_h_
@@ -102,6 +102,7 @@
 #define HID_PROTOCOL_MOUSE          0x02
 
 /* USB Setup Packet Structure   */
+/* Chapter 9 wire order: request type, request, value, index, transfer length. */
 typedef struct {
 	union {                          // offset   description
 		BYTE bmRequestType;         //   0      Bit-map of request type
@@ -124,6 +125,7 @@ typedef struct {
 } SETUP_PKT, *PSETUP_PKT;
 
 /* Endpoint information structure               */
+/* Max packet size, polling interval, and DATA toggles come from enumeration. */
 /* bToggle of endpoint 0 initialized to 0xff    */
 /* during enumeration bToggle is set to 00      */
 typedef struct {
@@ -218,6 +220,7 @@ typedef struct {
         XferCtrlReq( addr, ep, bmREQ_HIDIN, HID_REQUEST_GET_IDLE, reportID, 0, interface, 0x0001, dataptr )       
 
 /* Function prototypes */
+/* IN helpers can report actual short-packet byte counts for fixed-size HID reports. */
 
 BYTE XferCtrlReq(BYTE addr, BYTE ep, BYTE bmReqType, BYTE bRequest, BYTE wValLo,
 		BYTE wValHi, WORD wInd, WORD nbytes, BYTE* dataptr);

@@ -4,6 +4,9 @@
 #include <stdint.h>
 
 /* AXI4-Lite word offsets for hdmi_text_controller (slv_reg0 through 14). */
+/* Offsets are byte addresses: 0x00/0x04 are the software-key mask,
+   0x08-0x24 are eight DDS tuning words, and 0x28-0x38 hold voice control,
+   MIDI event, ADSR, HUD status, and synth volume/arpeggiator control. */
 #define SYNTH_SLV_REG0_OFFSET            0x00U
 #define SYNTH_SLV_REG1_OFFSET            0x04U
 #define SYNTH_SLV_REG2_OFFSET            0x08U
@@ -35,6 +38,8 @@
 #define SYNTH_REG_DISPLAY_STATUS         SYNTH_SLV_REG13_OFFSET
 #define SYNTH_REG_SYNTH_CONTROL          SYNTH_SLV_REG14_OFFSET
 
+/* Voice control at 0x28: eight note gates, two waveform bits, override, echo.
+   The synth-control word at 0x38 packs volume, arpeggiator mode, and rate. */
 #define SYNTH_VOICE_GATE_MASK            0x000000FFU
 #define SYNTH_VOICE_STATUS_WIDTH         8U
 #define SYNTH_WAVE_SELECT_SHIFT          8U
@@ -69,6 +74,7 @@
 #define SYNTH_ADSR_SUSTAIN_MASK          0x00FF0000U
 #define SYNTH_ADSR_RELEASE_MASK          0xFF000000U
 
+/* Preset identifiers match the two-bit wave selector in the voice-control word. */
 #define SYNTH_PRESET_SINE                0U
 #define SYNTH_PRESET_SAWTOOTH            1U
 #define SYNTH_PRESET_SQUARE              2U
@@ -97,11 +103,13 @@
 #define SYNTH_MIDI_SYSTEM_STATUS          0xF0U
 #define SYNTH_MIDI_REALTIME_MIN           0xF8U
 
+/* AXI UART Lite RX FIFO is at base+0x00; status at base+0x08 exposes RX-valid. */
 #define SYNTH_UART_RX_FIFO_OFFSET         0x00U
 #define SYNTH_UART_STATUS_OFFSET          0x08U
 #define SYNTH_UART_RX_VALID               0x01U
 #define SYNTH_UART_DEFAULT_BASEADDR       0x40600000U
 
+/* USB HID Usage IDs from the boot keyboard report, not ASCII key values. */
 #define SYNTH_HID_KEY_A                   0x04U
 #define SYNTH_HID_KEY_W                   0x1AU
 #define SYNTH_HID_KEY_S                   0x16U
@@ -140,6 +148,7 @@
 #define SYNTH_HID_ERROR_ROLLOVER          0x01U
 #define SYNTH_HID_POST_FAIL               0x02U
 
+/* Firmware note inputs span six HID slots; the renderer and engine cover A0-C8. */
 #define SYNTH_USB_KEY_SLOTS               6U
 #define SYNTH_PIANO_FIRST_MIDI_NOTE       21
 #define SYNTH_PIANO_LAST_MIDI_NOTE        108
@@ -164,6 +173,8 @@
 #define SYNTH_STATUS_UNINITIALIZED        0xFFU
 #define SYNTH_TIMER_HALF_RANGE            0x80000000U
 
+/* Envelope byte order is shared with the AXI register and RTL; attack uses
+   milliseconds, while decay and release count 10 ms units in the core. */
 /* Packed [31:24]=release/10 ms, [23:16]=sustain, [15:8]=decay/10 ms,
  * [7:0]=attack/ms. */
 #define MIDI_ADSR_DEFAULT_CONFIG          0x14991204U

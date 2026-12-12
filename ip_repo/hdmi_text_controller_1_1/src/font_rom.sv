@@ -1,12 +1,16 @@
-module font_rom ( input [10:0]	addr,
-				  output [7:0]	data
+// Fixed 8-pixel-wide glyph rows; the 11-bit address selects one of 2048 8-bit character rows.
+// Address bits [10:4] select the 7-bit character and [3:0] select its row.
+module font_rom ( input [10:0]	addr, // Concatenated 7-bit character code and 4-bit glyph row.
+				  output [7:0]	data // One row of glyph pixels, rendered from MSB to LSB.
 					 );
 
 	parameter ADDR_WIDTH = 11;
 	parameter DATA_WIDTH =  8;
 	logic [ADDR_WIDTH-1:0] addr_reg;
 	
-	// ROM definition				
+	// Each glyph contributes 16 rows; the leading blank rows reserve code zero
+	// and the following code comments mark the start of each character block.
+	// ROM definition
 	parameter [0:2**ADDR_WIDTH-1][DATA_WIDTH-1:0] ROM = {
         8'b00000000, // 0
         8'b00000000, // 1

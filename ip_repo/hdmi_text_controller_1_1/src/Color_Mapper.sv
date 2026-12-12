@@ -23,6 +23,8 @@ module  color_mapper ( input  logic [9:0]  DrawX, DrawY,
     logic [5:0] bram_col;
     logic [4:0] bram_row;
     
+    // One 32-bit VRAM word stores two 16-bit cells; the 40-cell row stride
+    // covers the 640-pixel text area at 16 pixels per character cell.
     assign bram_col = DrawX[9:4]; // DrawX / 16
     assign bram_row = DrawY[8:4]; // DrawY / 16
     assign bram_addr = (bram_row * 40) + bram_col; // (bram_row * 40) + bram_col
@@ -43,6 +45,8 @@ module  color_mapper ( input  logic [9:0]  DrawX, DrawY,
         endcase
     end
     
+    // Cell layout is inverse, 7-bit character code, then 4-bit foreground
+    // and background palette indices.
     assign inverse_bit = current_char[15];
     assign code = current_char[14:8];
     assign fgd_idx = current_char[7:4];
@@ -72,6 +76,7 @@ module  color_mapper ( input  logic [9:0]  DrawX, DrawY,
     assign color_select_bkg = bkg_idx[0];
     
     // get foreground and background colors from palette registers
+    // Each entry holds two packed RGB444 colors, selected by the index's low bit.
     assign fgd_r = palette_regs[fgd_idx[3:1]][(color_select_fgd*16)+8+:4];
     assign fgd_g = palette_regs[fgd_idx[3:1]][(color_select_fgd*16)+4+:4];
     assign fgd_b = palette_regs[fgd_idx[3:1]][(color_select_fgd*16)+:4];

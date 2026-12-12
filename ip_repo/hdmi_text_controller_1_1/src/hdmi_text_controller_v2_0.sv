@@ -70,6 +70,8 @@ module hdmi_text_controller_v2_0 #
     logic [10:0] bram_addr;
     logic [C_AXI_DATA_WIDTH-1:0] doutb;
     logic [C_AXI_DATA_WIDTH-1:0] palette_regs [8];
+    // AXI control state crosses from the 100 MHz engine clock into the 25 MHz
+    // pixel domain through paired ASYNC_REG flops before it affects scanout.
     logic [63:0] active_keys;
     (* ASYNC_REG = "TRUE" *) logic [63:0] active_keys_sync1;
     (* ASYNC_REG = "TRUE" *) logic [63:0] active_keys_sync2;
@@ -165,6 +167,8 @@ module hdmi_text_controller_v2_0 #
     logic segment_sharp;
     logic [3:0] current_octave;
 
+    // The seven-segment note display scans the highest active MIDI key so a
+    // chord has a stable, useful single-note indicator.
     function automatic logic [4:0] note_letter_code(input logic [6:0] note);
         case (note % 12)
             0, 1: note_letter_code = 5'd11;
@@ -234,6 +238,8 @@ module hdmi_text_controller_v2_0 #
         end
     end
 
+    // Two-stage synchronizers contain metastability at the pixel-clock
+    // boundary; the spectrum snapshot updates only once at frame start.
     always_ff @(posedge clk_25MHz) begin
         if (reset_ah) begin
             active_keys_sync1 <= 0;
@@ -287,6 +293,8 @@ module hdmi_text_controller_v2_0 #
         end
     end
 
+    // Scan the 88-key mask a bit per system cycle rather than building a
+    // wide priority encoder into the display path.
     always_ff @(posedge axi_aclk) begin
             if (reset_ah) begin
                 note_scan_index <= 0;
@@ -345,6 +353,8 @@ module hdmi_text_controller_v2_0 #
             end
         end
 
+    // Three multiplexed digits show note letter, optional sharp, and octave.
+    // RGB LED levels encode the selected waveform and measured output peak.
     always_comb begin
             segment_code = 5'd10;
             segment_sharp = 0;
@@ -412,6 +422,8 @@ module hdmi_text_controller_v2_0 #
             rgb1[2] = (led_pwm_phase < (led_b_level >> 1));
     end
 
+    // Snapshot one keyboard row per vertical blank. This keeps waterfall
+    // writes out of active scanout and retains a frame-by-frame history.
     always_ff @(posedge clk_25MHz) begin
         if (reset_ah) begin
             waterfall_wr_row <= 0;
@@ -466,6 +478,8 @@ module hdmi_text_controller_v2_0 #
         end
     end
 
+    // Trigger scope capture on an upward zero crossing, with a 512-sample
+    // fallback so silence still produces a fresh trace.
     always_ff @(posedge axi_aclk) begin
         if (reset_ah) begin
             scope_write_index <= 0;
@@ -509,6 +523,7 @@ module hdmi_text_controller_v2_0 #
         end
     end
 
+// AXI control plane and block RAM read port share the system clock.
 // Instantiation of Axi Bus Interface AXI
 hdmi_text_controller_v2_0_AXI # ( 
     .C_S_AXI_DATA_WIDTH(C_AXI_DATA_WIDTH),
@@ -562,7 +577,7 @@ hdmi_text_controller_v2_0_AXI # (
 //top-level from the previous lab. You should get the IP to generate a valid HDMI signal (e.g. blue screen or gradient)
 //prior to working on the text drawing.
 
-    //clock wizard configured with a 1x and 5x clock for HDMI
+    // Generate the 25 MHz pixel clock and its 5x TMDS serializer clock.
     clk_wiz_0 clk_wiz (
         .clk_out1(clk_25MHz),
         .clk_out2(clk_125MHz),
@@ -582,7 +597,7 @@ hdmi_text_controller_v2_0_AXI # (
         .drawY(drawY)
     );    
 
-    //Real Digital VGA to HDMI converter
+    // Convert 640x480 RGB/sync timing into the board's differential TMDS lanes.
     hdmi_tx_0 vga_to_hdmi (
         //Clocking and Reset
         .pix_clk(clk_25MHz),
